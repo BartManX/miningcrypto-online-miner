@@ -3,6 +3,7 @@
 //! are PTX text built ahead of time (see `kernels/`), which the driver compiles for the card.
 
 pub mod bc3_gpu;
+pub mod excc_gpu;
 pub mod pearl_gpu;
 pub mod bench;
 pub mod probe;
@@ -34,6 +35,7 @@ struct Api {
     h2d: unsafe extern "C" fn(u64, *const c_void, usize) -> Res,
     d2h: unsafe extern "C" fn(*mut c_void, u64, usize) -> Res,
     memset8: unsafe extern "C" fn(u64, u8, usize) -> Res,
+    memset8_async: unsafe extern "C" fn(u64, u8, usize, *mut c_void) -> Res,
     launch: unsafe extern "C" fn(*mut c_void, c_uint, c_uint, c_uint, c_uint, c_uint, c_uint, c_uint, *mut c_void, *mut *mut c_void, *mut *mut c_void) -> Res,
 }
 
@@ -70,6 +72,7 @@ fn api() -> Option<&'static Api> {
             h2d: sym!(b"cuMemcpyHtoD_v2\0"),
             d2h: sym!(b"cuMemcpyDtoH_v2\0"),
             memset8: sym!(b"cuMemsetD8_v2\0"),
+            memset8_async: sym!(b"cuMemsetD8Async\0"),
             launch: sym!(b"cuLaunchKernel\0"),
             _lib: lib,
         };
@@ -233,6 +236,26 @@ impl Context {
             check("starting a GPU kernel", (a.launch)(f.0, grid.0, grid.1, 1, block, 1, 1, 0, std::ptr::null_mut(), ptrs.as_mut_ptr(), std::ptr::null_mut()))?;
             check("running a GPU kernel", (a.ctx_sync)())
         }
+    }
+}
+
+impl Context {
+    /// Queue `f` without waiting for it (kernels on one context run in the order they are queued).
+    pub fn launch_async(&self, f: Function, grid: u32, block: u32, args: &mut [Arg]) -> Result<(), String> {
+        let mut ptrs: Vec<*mut c_void> = args.iter_mut().map(|a| a.as_ptr()).collect();
+        check("starting a GPU kernel", unsafe {
+            (api().unwrap().launch)(f.0, grid, 1, 1, block, 1, 1, 0, std::ptr::null_mut(), ptrs.as_mut_ptr(), std::ptr::null_mut())
+        })
+    }
+
+    /// Queue clearing a buffer, in order with the kernels around it.
+    pub fn zero_async(&self, buf: &Buffer) -> Result<(), String> {
+        check("clearing a GPU buffer", unsafe { (api().unwrap().memset8_async)(buf.ptr, 0, buf.len, std::ptr::null_mut()) })
+    }
+
+    /// Wait for everything queued on this context.
+    pub fn sync(&self) -> Result<(), String> {
+        check("running a GPU kernel", unsafe { (api().unwrap().ctx_sync)() })
     }
 }
 

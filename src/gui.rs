@@ -28,7 +28,7 @@ const INPUT: Color32 = Color32::from_rgb(0x07, 0x0d, 0x1a);
 const SOFT: Color32 = Color32::from_rgb(0xb8, 0xc2, 0xd6);
 
 /// Algorithms offered for other pools: (settings id, algorithm, label)
-const ALGOS: [(&str, engine::Algo, &str); 14] = [
+const ALGOS: [(&str, engine::Algo, &str); 15] = [
     ("randomx", engine::Algo::RandomX, "RandomX  -  CPU  (Monero, QRL)"),
     ("kawpow", engine::Algo::KawPow, "KawPoW  -  GPU  (Ravencoin, Neoxa)"),
     ("firopow", engine::Algo::FiroPow, "FiroPoW  -  GPU  (Firo)"),
@@ -43,6 +43,7 @@ const ALGOS: [(&str, engine::Algo, &str); 14] = [
     ("randomnorth", engine::Algo::RandomNorth, "RandomNorth  -  CPU  (TrueNorth)"),
     ("verushash", engine::Algo::VerusHash, "VerusHash  -  CPU  (Verus)"),
     ("bc3hash", engine::Algo::Bc3Hash, "BC3Hash  -  GPU + CPU  (BitcoinIII)"),
+    ("equihash1445", engine::Algo::Equihash1445, "Equihash 144,5  -  NVIDIA GPU  (ExchangeCoin)"),
 ];
 
 /// Semibold text at this size.
@@ -397,6 +398,7 @@ fn wallet_warning(coin: &str, w: &str) -> Option<String> {
         "qrl" if !w.starts_with('Q') => Some("That doesn't look like a QRL address (they start with Q).".into()),
         "north" if !w.starts_with("north1") => Some("That doesn't look like a TrueNorth address (they start with north1).".into()),
         "bc3" if !(w.starts_with("bc1") || w.starts_with('1') || w.starts_with('3')) => Some("That doesn't look like a BitcoinIII address (they start with bc1, 1 or 3, like Bitcoin). Use an address from a BitcoinIII wallet, never an exchange's Bitcoin address.".into()),
+        "excc" if !w.starts_with("22") => Some("That doesn't look like an ExchangeCoin address (they start with 22).".into()),
         "vrsc" if !w.starts_with('R') => Some("That doesn't look like a Verus address (they start with R).".into()),
         "erg" if !w.starts_with('9') || w.len() != 51 => Some("That doesn't look like an Ergo address (51 characters, starting with 9).".into()),
         _ => None,

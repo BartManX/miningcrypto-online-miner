@@ -37,6 +37,8 @@ pub enum Algo {
     VerusHash,
     /// BitcoinIII (BC3): BC3Hash over Bitcoin-style stratum, graphics card and CPU
     Bc3Hash,
+    /// ExchangeCoin (EXCC): Equihash (144,5) over the coin's Decred-style stratum, NVIDIA cards
+    Equihash1445,
 }
 
 impl Algo {
@@ -56,11 +58,12 @@ impl Algo {
             Algo::RandomNorth => "RandomNorth",
             Algo::VerusHash => "VerusHash",
             Algo::Bc3Hash => "BC3Hash",
+            Algo::Equihash1445 => "Equihash 144,5",
         }
     }
     /// GPU only (no CPU mining)
     pub fn gpu(self) -> bool {
-        matches!(self, Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Skein | Algo::Qubit | Algo::Autolykos | Algo::Blake2b)
+        matches!(self, Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Skein | Algo::Qubit | Algo::Autolykos | Algo::Blake2b | Algo::Equihash1445)
     }
     /// can use graphics cards
     pub fn gpu_capable(self) -> bool {
@@ -99,6 +102,7 @@ pub const COINS: &[Coin] = &[
     Coin { id: "north", symbol: "NORTH", name: "TrueNorth", algo: Algo::RandomNorth, port: 3321, us: true, mh: true },
     Coin { id: "vrsc", symbol: "VRSC", name: "Verus", algo: Algo::VerusHash, port: 3531, us: true, mh: true },
     Coin { id: "bc3", symbol: "BC3", name: "BitcoinIII", algo: Algo::Bc3Hash, port: 3611, us: true, mh: true },
+    Coin { id: "excc", symbol: "EXCC", name: "ExchangeCoin", algo: Algo::Equihash1445, port: 3631, us: true, mh: true },
 ];
 
 pub fn coin(id: &str) -> Option<&'static Coin> {
@@ -176,6 +180,8 @@ pub fn pool_list(coin_id: &str, solo: bool, large: bool, region: Region, pings: 
     // BC3 on a graphics card is hundreds of times faster than on a processor: start on the port with
     // the higher difficulty (the same one --large picks) instead of flooding the pool with small shares
     let large = large || (c.algo == Algo::Bc3Hash && !crate::gpu::list_gpus().is_empty());
+    // EXCC: a card finds a difficulty-1 share every few hundredths of a second, so it starts on the higher port too
+    let large = large || c.algo == Algo::Equihash1445;
     let port = c.port + solo_off + if large { 1 } else { 0 } + gpu_port;
     let eu = format!("{HOST_EU}:{port}");
     let us = format!("{HOST_US}:{port}");
@@ -354,6 +360,7 @@ pub struct Engine {
 impl Engine {
     pub fn start(cfg: Config, log: Log) -> Engine {
         let stats = Arc::new(Stats::new());
+        SOLUTIONS.store(cfg.algo == Algo::Equihash1445, Ordering::Relaxed);
         let route = crate::fee::Route::new(&cfg);
         log(&crate::fee::notice(&cfg));
         let backend = match cfg.algo {
@@ -367,6 +374,7 @@ impl Engine {
             Algo::RandomNorth => crate::northminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::VerusHash => crate::verusminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Bc3Hash => crate::bc3miner::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::Equihash1445 => crate::exccminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
         };
         // a speed line in the log once a minute
         let report = Arc::new(AtomicBool::new(false));
@@ -428,7 +436,13 @@ impl Drop for Engine {
     }
 }
 
+/// Equihash speeds are counted in solutions, not hashes: set while an Equihash coin is running.
+pub static SOLUTIONS: AtomicBool = AtomicBool::new(false);
+
 pub fn hr(h: f64) -> String {
+    if SOLUTIONS.load(Ordering::Relaxed) {
+        return if h >= 1000.0 { format!("{:.2} kSol/s", h / 1000.0) } else { format!("{h:.1} Sol/s") };
+    }
     if h >= 1e15 {
         format!("{:.2} PH/s", h / 1e15)
     } else if h >= 1e12 {
@@ -456,7 +470,7 @@ mod port_tests {
     #[test]
     fn ports_match_the_pools() {
         let want = [("qrl", 3181), ("qtc", 3101), ("abrs", 3161), ("fpow", 3361), ("vrsc", 3531), ("firo", 3121), ("zano", 3061), ("prl", 3001),
-            ("erg", 3141), ("xbtc", 3441), ("north", 3321), ("bc3", 3611)];
+            ("erg", 3141), ("xbtc", 3441), ("north", 3321), ("bc3", 3611), ("excc", 3631)];
         for (id, port) in want {
             assert_eq!(coin(id).unwrap().port, port, "{id}");
         }

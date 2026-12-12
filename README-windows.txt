@@ -1,5 +1,11 @@
-Miners Haven Miner 2.18  -  theminershaven.org
+Miners Haven Miner 2.19  -  theminershaven.org
 =============================================
+
+NEW IN 2.19
+  ExchangeCoin (EXCC, Equihash 144,5) on NVIDIA graphics cards: RTX 20 / GTX 16 series or newer
+  with 3 GB of graphics memory or more. An RTX 5060 Ti does about 59 Sol/s. It uses the
+  ExchangeCoin project's own solver, so the miner is now open source under the GPL v3 (see the
+  end of this file). EXCC addresses start with 22. AMD cards cannot mine EXCC with this miner.
 
 NEW IN 2.18
   BitcoinIII (BC3) is about twice as fast on NVIDIA graphics cards: an RTX 5060 Ti now does about
@@ -31,6 +37,7 @@ NEW IN 2.14
 COINS
   On your processor (CPU):    QRL (RandomX)   NORTH (TrueNorth, RandomNorth)   VRSC (Verus, VerusHash 2.3)
   On your graphics card (GPU): BC3 (BitcoinIII, BC3Hash) - also runs on the processor
+  On your NVIDIA graphics card: EXCC (ExchangeCoin, Equihash 144,5) - needs 3 GB of graphics memory or more
   On your graphics card (GPU): ABRS (KawPoW)  FPOW (KawPoW)  FIRO (FiroPoW)  ZANO (ProgPowZ)
   On your graphics card (GPU): EVR (Evrmore, EvrProgPoW) - needs 6 GB of graphics memory or more
   On your graphics card (GPU): ERG (Ergo, Autolykos2) - needs 8 GB of graphics memory or more
@@ -80,12 +87,14 @@ COMMAND LINE (mhminer.exe)
   mhminer.exe --coin vrsc --wallet YOUR_VERUS_ADDRESS --worker rig1
   mhminer.exe --coin bc3 --wallet YOUR_BC3_ADDRESS --worker rig1
   mhminer.exe --coin bc3 --bench 15         (BC3 speed test, graphics card and processor)
+  mhminer.exe --coin excc --wallet YOUR_EXCC_ADDRESS --worker rig1
+  mhminer.exe --coin excc --bench 15        (EXCC speed test, NVIDIA graphics card)
   mhminer.exe --coin qrl --bench 20         (CPU speed test)
 
   Options:
     --switch      profit switching (see above); --addr coin=address (repeat), --switch-mode devices|rig,
                   --exchange ticker:address
-    --coin X      qrl, qtc, abrs, fpow, firo, evr, zano, prl, erg, xbtc, north, vrsc
+    --coin X      qrl, qtc, abrs, fpow, firo, evr, zano, prl, erg, xbtc, north, vrsc, bc3, excc
     --solo        mine SOLO instead of PPLNS
     --region X    auto, us or eu (default auto: the faster server, other one as backup)
     --large       high-difficulty port for big rigs / rentals
@@ -95,3 +104,9 @@ COMMAND LINE (mhminer.exe)
     --user / --pass    login and password for other pools
 
 Windows Defender may warn about a crypto miner; that is expected for an unsigned miner.
+
+LICENSE AND SOURCE CODE
+  This program is free software under the GNU General Public License version 3. It comes with no
+  warranty. The full source code, with the license text, is at
+  https://github.com/minershaven/miners-haven-miner
+  The ExchangeCoin solver in it comes from https://github.com/EXCCoin/gominer (GPL v3).

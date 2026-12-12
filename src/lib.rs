@@ -24,5 +24,6 @@ pub mod stratum;
 pub mod switcher;
 pub mod bc3;
 pub mod bc3miner;
+pub mod exccminer;
 pub mod verus;
 pub mod verusminer;

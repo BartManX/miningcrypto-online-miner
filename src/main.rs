@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[derive(Parser, Debug)]
 #[command(name = "mhminer", version, about = "Miners Haven Miner - RandomX CPU miner for theminershaven.org")]
 struct Args {
-    /// Coin to mine: qrl, qtc, abrs, fpow, firo, zano, prl, erg, xbtc, north, vrsc or bc3. Picks the Miners Haven pool and port for you.
+    /// Coin to mine: qrl, qtc, abrs, fpow, firo, zano, prl, erg, xbtc, north, vrsc, bc3 or excc. Picks the Miners Haven pool and port for you.
     /// With --pool, any coin of the same algorithm works (e.g. qrl for Monero, abrs for Ravencoin);
     /// dgb-skein and dgb-qubit work with --pool only.
     #[arg(long, default_value = "qrl")]
@@ -160,6 +160,11 @@ fn main() {
                 let g = mhminer::bc3miner::bench_gpu(&args.gpus, secs, log.clone());
                 let rate = if args.threads == Some(0) { 0.0 } else { mhminer::bc3miner::bench(threads.max(1), secs, log) };
                 println!(" benchmark BC3Hash: CPU {} with {} threads, GPU {}", hr(rate), threads.max(1), hr(g));
+            }
+            engine::Algo::Equihash1445 => {
+                engine::SOLUTIONS.store(true, std::sync::atomic::Ordering::Relaxed);
+                let rate = mhminer::exccminer::bench_gpu(&args.gpus, secs, log);
+                println!(" benchmark Equihash 144,5: {rate:.1} Sol/s");
             }
             engine::Algo::VerusHash => {
                 let rate = mhminer::verusminer::bench(threads, secs, log);

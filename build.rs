@@ -13,6 +13,7 @@ fn main() {
     build_randomnorth();
     build_verushash();
     build_bc3hash();
+    build_excceq();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -140,4 +141,18 @@ fn build_bc3hash() {
         .opt_level(2).warnings(false)
         .files(["bc3/hash.cpp", "bc3/mix.cpp", "bc3/standard_hashes.cpp", "mh_bc3.cpp"].map(|f| format!("{dir}/{f}")))
         .compile("mhbc3");
+}
+
+/// Host side of the ExchangeCoin (EXCC) Equihash (144,5) solver: the BLAKE2b the kernels' state
+/// comes from and the solution packing, from the ExchangeCoin project's miner (GPLv3, see
+/// native/excceq). Its BLAKE2b functions get an `mhexcc_` prefix so they cannot collide with the
+/// other BLAKE2b copies linked into the miner.
+fn build_excceq() {
+    println!("cargo:rerun-if-changed=native/excceq");
+    let mut b = cc::Build::new();
+    b.cpp(true).std("c++17").include("native/excceq").opt_level(3).warnings(false);
+    for f in ["blake2b_init", "blake2b_init_key", "blake2b_init_param", "blake2b_update", "blake2b_final", "blake2b_long", "blake2b"] {
+        b.define(f, Some(format!("mhexcc_{f}").as_str()));
+    }
+    b.files(["native/excceq/excc_host.cpp", "native/excceq/blake/blake2b.cpp"]).compile("mhexcceq");
 }
