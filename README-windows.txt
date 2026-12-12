@@ -1,5 +1,12 @@
-Miners Haven Miner 2.17  -  theminershaven.org
+Miners Haven Miner 2.18  -  theminershaven.org
 =============================================
+
+NEW IN 2.18
+  BitcoinIII (BC3) is about twice as fast on NVIDIA graphics cards: an RTX 5060 Ti now does about
+  600 kH/s (305 kH/s in 2.17). NVIDIA cards now run BC3 through CUDA, which comes with the graphics
+  driver, so there is nothing to install. The card is also ready in a few seconds instead of half a
+  minute. Other cards keep using OpenCL, which is about 10% faster than before (measured on the
+  NVIDIA card; AMD cards are still not tested).
 
 NEW IN 2.17
   BitcoinIII (BC3) is about 65% faster on graphics cards: an RTX 5060 Ti now does about 305 kH/s

@@ -14,6 +14,27 @@ static inline void w_copy(u64 *r, const u64 *a, int L) { for (int i = 0; i < L; 
 static inline void w_zero(u64 *r, int L) { for (int i = 0; i < L; i++) r[i] = 0; }
 static inline void w_xor(u64 *r, const u64 *a, const u64 *b, int L) { for (int i = 0; i < L; i++) r[i] = a[i] ^ b[i]; }
 static inline void w_not(u64 *r, const u64 *a, int L) { for (int i = 0; i < L; i++) r[i] = ~a[i]; }
+#ifdef BC3_CUDA
+// NVIDIA build: 128-bit sums, which the compiler turns into add-with-carry chains
+static inline u64 w_add(u64 *r, const u64 *a, const u64 *b, int L)
+{
+    u128 c = 0;
+    for (int i = 0; i < L; i++) { c += (u128)a[i] + b[i]; r[i] = (u64)c; c >>= 64; }
+    return (u64)c;
+}
+static inline u64 w_sub(u64 *r, const u64 *a, const u64 *b, int L)
+{
+    u64 br = 0;
+    for (int i = 0; i < L; i++) { u128 d = (u128)a[i] - b[i] - br; r[i] = (u64)d; br = (u64)(d >> 64) & 1; }
+    return br;
+}
+static inline u64 w_add_small(u64 *r, u64 x, int L)
+{
+    u128 c = x;
+    for (int i = 0; i < L; i++) { c += r[i]; r[i] = (u64)c; c >>= 64; }
+    return (u64)c;
+}
+#else
 static inline u64 w_add(u64 *r, const u64 *a, const u64 *b, int L)
 {
     u64 c = 0;
@@ -49,6 +70,7 @@ static inline u64 w_add_small(u64 *r, u64 x, int L)
     }
     return c;
 }
+#endif
 static inline int w_ge(const u64 *a, const u64 *b, int L)
 {
     for (int i = L - 1; i >= 0; i--) {
@@ -133,6 +155,10 @@ static inline void f_gamma(u64 *r, const u64 *x, const u64 *y, int L)
 static inline void f_ch(u64 *r, const u64 *x, const u64 *y, const u64 *z, int L) { for (int i = 0; i < L; i++) r[i] = z[i] ^ (x[i] & (y[i] ^ z[i])); }
 static inline void f_maj(u64 *r, const u64 *x, const u64 *y, const u64 *z, int L) { for (int i = 0; i < L; i++) r[i] = (x[i] & y[i]) | (z[i] & (x[i] | y[i])); }
 
+// NOUNROLL marks loops the CUDA build must keep as loops (compact code runs faster on the card)
+#ifndef NOUNROLL
+#define NOUNROLL
+#endif
 // ---- arithmetic modulo 2^(64 L) - C ---------------------------------------------------------------
 // a >= modulus ? a - modulus : a   (a - modulus = a + C modulo 2^(64 L))
 static inline void m_norm(u64 *a, u64 C, int L)
@@ -176,6 +202,55 @@ static inline void sqr256_w32(u64 *t, const u64 *a)
 }
 #endif
 static inline void m_reduce(u64 *r, const u64 *t, u64 C, int L);
+#ifdef BC3_CUDA
+static inline void m_norm(u64 *a, u64 C, int L);
+#ifdef BC3_MADC
+// Products by carry chains on 32-bit limbs (gen_madc.py). Every modulus here is 2^(64 L) - C with C
+// below 2^32, except the secp256k1 field. The "lazy" forms return a value that is congruent and below
+// 2^(64 L) but maybe not below the modulus; they accept such values too, so a chain of them needs
+// only one m_norm at its end.
+static inline void m_mul_lazy(u64 *r, const u64 *a, const u64 *b, u64 C, int L)
+{
+    u64 t[8];
+    if (L == 4) {
+        mulw4(t, a, b);
+        if (C <= 0xffffffffUL) redw4(r, t, (uint)C); else redw4_secp(r, t);
+    } else if (L == 2) { mulw2(t, a, b); redw2(r, t, (uint)C); }
+    else { mulw1(t, a, b); redw1(r, t, (uint)C); }
+}
+static inline void m_sqr_lazy(u64 *r, const u64 *a, u64 C, int L)
+{
+    u64 t[8];
+    if (L == 4) {
+        sqrw4(t, a);
+        if (C <= 0xffffffffUL) redw4(r, t, (uint)C); else redw4_secp(r, t);
+    } else if (L == 2) { sqrw2(t, a); redw2(r, t, (uint)C); }
+    else { sqrw1(t, a); redw1(r, t, (uint)C); }
+}
+#define MUL_LAZY(r, a, b, C, L) m_mul_lazy(r, a, b, C, L)
+#define SQR_LAZY(r, a, C, L) m_sqr_lazy(r, a, C, L)
+#endif
+static inline void m_mul(u64 *r, const u64 *a, const u64 *b, u64 C, int L)
+{
+    u64 t[8];
+#ifdef BC3_MADC
+    m_mul_lazy(r, a, b, C, L);
+    m_norm(r, C, L);
+    return;
+#endif
+    for (int i = 0; i < 2 * L; i++) t[i] = 0;
+    for (int i = 0; i < L; i++) {
+        u64 carry = 0;
+        for (int j = 0; j < L; j++) {
+            u128 v = (u128)a[i] * b[j] + t[i + j] + carry;
+            t[i + j] = (u64)v;
+            carry = (u64)(v >> 64);
+        }
+        t[i + L] = carry;
+    }
+    m_reduce(r, t, C, L);
+}
+#else
 // r = a * b mod (2^(64 L) - C); any inputs below 2^(64 L); r may alias a or b
 static inline void m_mul(u64 *r, const u64 *a, const u64 *b, u64 C, int L)
 {
@@ -199,12 +274,70 @@ static inline void m_mul(u64 *r, const u64 *a, const u64 *b, u64 C, int L)
     }
     m_reduce(r, t, C, L);
 }
+#endif
 // -DNO_SQR: use the general multiplication for squares too (to compare on a card)
 #ifdef NO_SQR
 #define SQR(r, a, C, L) m_mul(r, a, a, C, L)
 #else
 #define SQR(r, a, C, L) m_sqr(r, a, C, L)
 #endif
+#ifdef BC3_CUDA
+// fold a 2L-limb product t into r modulo 2^(64 L) - C
+static inline void m_reduce(u64 *r, const u64 *t, u64 C, int L)
+{
+    u64 o[4];
+    u128 carry = 0;
+    for (int i = 0; i < L; i++) {
+        carry = (u128)t[L + i] * C + t[i] + (u64)(carry >> 64);
+        o[i] = (u64)carry;
+    }
+    carry = (u128)(u64)(carry >> 64) * C;
+    for (int i = 0; i < L; i++) {
+        carry += o[i];
+        o[i] = (u64)carry;
+        carry >>= 64;
+    }
+    if (carry) w_add_small(o, C, L);
+    m_norm(o, C, L);
+    w_copy(r, o, L);
+}
+// r = a * a: the cross products once, doubled, plus the squares
+static inline void m_sqr(u64 *r, const u64 *a, u64 C, int L)
+{
+    u64 t[8];
+#ifdef BC3_MADC
+    m_sqr_lazy(r, a, C, L);
+    m_norm(r, C, L);
+    return;
+#endif
+    for (int i = 0; i < 2 * L; i++) t[i] = 0;
+    for (int i = 0; i < L; i++) {
+        u64 carry = 0;
+        for (int j = i + 1; j < L; j++) {
+            u128 v = (u128)a[i] * a[j] + t[i + j] + carry;
+            t[i + j] = (u64)v;
+            carry = (u64)(v >> 64);
+        }
+        t[i + L] = carry;
+    }
+    u64 top = 0;
+    for (int i = 0; i < 2 * L; i++) {
+        u64 v = t[i];
+        t[i] = (v << 1) | top;
+        top = v >> 63;
+    }
+    u64 carry = 0;
+    for (int i = 0; i < L; i++) {
+        u128 sq = (u128)a[i] * a[i];
+        u128 lo = (u128)t[2 * i] + (u64)sq + carry;
+        t[2 * i] = (u64)lo;
+        u128 hi = (u128)t[2 * i + 1] + (u64)(sq >> 64) + (u64)(lo >> 64);
+        t[2 * i + 1] = (u64)hi;
+        carry = (u64)(hi >> 64);
+    }
+    m_reduce(r, t, C, L);
+}
+#else
 // fold a 2L-limb product t into r modulo 2^(64 L) - C
 static inline void m_reduce(u64 *r, const u64 *t, u64 C, int L)
 {
@@ -275,6 +408,7 @@ static inline void m_sqr(u64 *r, const u64 *a, u64 C, int L)
     }
     m_reduce(r, t, C, L);
 }
+#endif
 // r = a ^ e mod (2^(64 L) - C), e given as L limbs in constant memory; r may alias a.
 // Bit by bit by default: the exponent is a constant, so the card runs straight-line code with no
 // table in per-thread memory. -DPOW_WINDOW selects the 4-bit window version instead.
@@ -391,10 +525,19 @@ static inline void m_inv(u64 *r, const u64 *a, u64 C)
 // ---- modular inverse without data-dependent branches (Bernstein-Yang "safegcd", as in libsecp256k1's
 // modinv64): 10 rounds of 59 division steps on the low words, each followed by one update of the big
 // numbers. Every thread runs exactly the same instructions. -DSAFEGCD_INV selects it.
+#ifdef BC3_CUDA
+typedef s128 i128;
+static inline i128 i_mul(long a, long b) { return (s128)a * b; }
+static inline i128 i_add(i128 a, i128 b) { return a + b; }
+static inline i128 i_shr62(i128 a) { return a >> 62; }
+#define I_LO(x) ((ulong)(x))
+#else
 typedef struct { ulong lo; long hi; } i128;
 static inline i128 i_mul(long a, long b) { i128 r; r.lo = (ulong)a * (ulong)b; r.hi = mul_hi(a, b); return r; }
 static inline i128 i_add(i128 a, i128 b) { i128 r; r.lo = a.lo + b.lo; r.hi = a.hi + b.hi + (long)(r.lo < a.lo); return r; }
 static inline i128 i_shr62(i128 a) { i128 r; r.lo = (a.lo >> 62) | ((ulong)a.hi << 2); r.hi = a.hi >> 62; return r; }
+#define I_LO(x) ((x).lo)
+#endif
 #define M62 0x3fffffffffffffffUL
 // r = 1 / a mod (2^256 - C) (0 stays 0); a below the modulus; minv = modulus^-1 mod 2^62
 static inline void m_inv_sg(u64 *r, const u64 *a, u64 C, u64 minv)
@@ -431,8 +574,8 @@ static inline void m_inv_sg(u64 *r, const u64 *a, u64 C, u64 minv)
             long me = (tq & sd) + (tr & se);
             i128 cd = i_add(i_mul(tu, d[0]), i_mul(tv, e[0]));
             i128 ce = i_add(i_mul(tq, d[0]), i_mul(tr, e[0]));
-            md -= (long)((minv * cd.lo + (ulong)md) & M62);
-            me -= (long)((minv * ce.lo + (ulong)me) & M62);
+            md -= (long)((minv * I_LO(cd) + (ulong)md) & M62);
+            me -= (long)((minv * I_LO(ce) + (ulong)me) & M62);
             cd = i_add(cd, i_mul(m0, md));
             ce = i_add(ce, i_mul(m0, me));
             cd = i_shr62(cd); ce = i_shr62(ce);
@@ -440,10 +583,10 @@ static inline void m_inv_sg(u64 *r, const u64 *a, u64 C, u64 minv)
                 cd = i_add(cd, i_add(i_mul(tu, d[k]), i_mul(tv, e[k])));
                 ce = i_add(ce, i_add(i_mul(tq, d[k]), i_mul(tr, e[k])));
                 if (k == 4) { cd = i_add(cd, i_mul(m4, md)); ce = i_add(ce, i_mul(m4, me)); }
-                d[k - 1] = (long)(cd.lo & M62); cd = i_shr62(cd);
-                e[k - 1] = (long)(ce.lo & M62); ce = i_shr62(ce);
+                d[k - 1] = (long)(I_LO(cd) & M62); cd = i_shr62(cd);
+                e[k - 1] = (long)(I_LO(ce) & M62); ce = i_shr62(ce);
             }
-            d[4] = (long)cd.lo; e[4] = (long)ce.lo;
+            d[4] = (long)I_LO(cd); e[4] = (long)I_LO(ce);
         }
         // f, g <- t * [f, g] / 2^62
         {
@@ -453,10 +596,10 @@ static inline void m_inv_sg(u64 *r, const u64 *a, u64 C, u64 minv)
             for (int k = 1; k < 5; k++) {
                 cf = i_add(cf, i_add(i_mul(tu, f[k]), i_mul(tv, g[k])));
                 cg = i_add(cg, i_add(i_mul(tq, f[k]), i_mul(tr, g[k])));
-                f[k - 1] = (long)(cf.lo & M62); cf = i_shr62(cf);
-                g[k - 1] = (long)(cg.lo & M62); cg = i_shr62(cg);
+                f[k - 1] = (long)(I_LO(cf) & M62); cf = i_shr62(cf);
+                g[k - 1] = (long)(I_LO(cg) & M62); cg = i_shr62(cg);
             }
-            f[4] = (long)cf.lo; g[4] = (long)cg.lo;
+            f[4] = (long)I_LO(cf); g[4] = (long)I_LO(cg);
         }
     }
     // d is +-1/a: bring it into [0, modulus) with the sign of f
@@ -477,6 +620,100 @@ static inline void m_inv_sg(u64 *r, const u64 *a, u64 C, u64 minv)
 }
 #define MINV62_F256 0x0e2881788f6bfc0fUL
 #define MINV62_SECP 0x27c7f6e22ddacacfUL
+// ---- the same inverse on 30-bit limbs (libsecp256k1's modinv32): 20 rounds of 30 division steps in
+// 32-bit arithmetic, which graphics cards run at full speed. -DSAFEGCD30_INV selects it.
+// r = 1 / a mod (2^256 - C) (0 stays 0); a below the modulus. The modulus in signed 30-bit limbs is
+// (m0, m1, 0, 0, 0, 0, 0, 0, 2^16); minv = modulus^-1 mod 2^30
+#define M30 0x3fffffff
+// 32 x 32 -> 64-bit signed product (the CUDA build maps it to the card's widening multiply)
+#ifndef SMULW
+#define SMULW(a, b) ((long)(a) * (b))
+#endif
+static inline void m_inv_sg30(u64 *r, const u64 *a, int m0, int m1, uint minv)
+{
+    const int m8 = 65536;
+    int d[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0}, e[9] = {1, 0, 0, 0, 0, 0, 0, 0, 0};
+    int f[9] = {m0, m1, 0, 0, 0, 0, 0, 0, m8};
+    int g[9];
+    g[0] = (int)(a[0] & M30);
+    g[1] = (int)((a[0] >> 30) & M30);
+    g[2] = (int)(((a[0] >> 60) | (a[1] << 4)) & M30);
+    g[3] = (int)((a[1] >> 26) & M30);
+    g[4] = (int)(((a[1] >> 56) | (a[2] << 8)) & M30);
+    g[5] = (int)((a[2] >> 22) & M30);
+    g[6] = (int)(((a[2] >> 52) | (a[3] << 12)) & M30);
+    g[7] = (int)((a[3] >> 18) & M30);
+    g[8] = (int)(a[3] >> 48);
+    int zeta = -1;
+    for (int it = 0; it < 20; it++) {
+        // 30 division steps on the low limbs; the transition matrix comes out scaled by 2^30
+        uint u = 1, v = 0, q = 0, rr = 1;
+        uint ff = (uint)f[0], gg = (uint)g[0];
+        for (int i = 0; i < 30; i++) {
+            uint mask1 = (uint)(zeta >> 31);
+            uint mask2 = (uint)0 - (gg & 1);
+            uint x = (ff ^ mask1) - mask1, y = (u ^ mask1) - mask1, z = (v ^ mask1) - mask1;
+            gg += x & mask2; q += y & mask2; rr += z & mask2;
+            mask1 &= mask2;
+            zeta = (int)((uint)zeta ^ mask1) - 1;
+            ff += gg & mask1; u += q & mask1; v += rr & mask1;
+            gg >>= 1; u <<= 1; v <<= 1;
+        }
+        const int tu = (int)u, tv = (int)v, tq = (int)q, tr = (int)rr;
+        // d, e <- (t * [d, e] + modulus * [md, me]) / 2^30
+        {
+            int sd = d[8] >> 31, se = e[8] >> 31;
+            int md = (tu & sd) + (tv & se);
+            int me = (tq & sd) + (tr & se);
+            long cd = SMULW(tu, d[0]) + SMULW(tv, e[0]);
+            long ce = SMULW(tq, d[0]) + SMULW(tr, e[0]);
+            md -= (int)((minv * (uint)cd + (uint)md) & M30);
+            me -= (int)((minv * (uint)ce + (uint)me) & M30);
+            cd += SMULW(m0, md);
+            ce += SMULW(m0, me);
+            cd >>= 30; ce >>= 30;
+            for (int k = 1; k < 9; k++) {
+                cd += SMULW(tu, d[k]) + SMULW(tv, e[k]);
+                ce += SMULW(tq, d[k]) + SMULW(tr, e[k]);
+                if (k == 1) { cd += SMULW(m1, md); ce += SMULW(m1, me); }
+                if (k == 8) { cd += SMULW(m8, md); ce += SMULW(m8, me); }
+                d[k - 1] = (int)cd & M30; cd >>= 30;
+                e[k - 1] = (int)ce & M30; ce >>= 30;
+            }
+            d[8] = (int)cd; e[8] = (int)ce;
+        }
+        // f, g <- t * [f, g] / 2^30
+        {
+            long cf = SMULW(tu, f[0]) + SMULW(tv, g[0]);
+            long cg = SMULW(tq, f[0]) + SMULW(tr, g[0]);
+            cf >>= 30; cg >>= 30;
+            for (int k = 1; k < 9; k++) {
+                cf += SMULW(tu, f[k]) + SMULW(tv, g[k]);
+                cg += SMULW(tq, f[k]) + SMULW(tr, g[k]);
+                f[k - 1] = (int)cf & M30; cf >>= 30;
+                g[k - 1] = (int)cg & M30; cg >>= 30;
+            }
+            f[8] = (int)cf; g[8] = (int)cg;
+        }
+    }
+    // d is +-1/a: bring it into [0, modulus) with the sign of f
+    {
+        int add = d[8] >> 31;
+        d[0] += m0 & add; d[1] += m1 & add; d[8] += m8 & add;
+        int neg = f[8] >> 31;
+        for (int k = 0; k < 9; k++) d[k] = (d[k] ^ neg) - neg;
+        for (int k = 0; k < 8; k++) { d[k + 1] += d[k] >> 30; d[k] &= M30; }
+        add = d[8] >> 31;
+        d[0] += m0 & add; d[1] += m1 & add; d[8] += m8 & add;
+        for (int k = 0; k < 8; k++) { d[k + 1] += d[k] >> 30; d[k] &= M30; }
+    }
+    r[0] = (u64)d[0] | ((u64)d[1] << 30) | ((u64)d[2] << 60);
+    r[1] = ((u64)d[2] >> 4) | ((u64)d[3] << 26) | ((u64)d[4] << 56);
+    r[2] = ((u64)d[4] >> 8) | ((u64)d[5] << 22) | ((u64)d[6] << 52);
+    r[3] = ((u64)d[6] >> 12) | ((u64)d[7] << 18) | ((u64)d[8] << 48);
+}
+#define MINV30_F256 0x0f6bfc0fU
+#define MINV30_SECP 0x2ddacacfU
 // r = (a + b) mod m for a, b < m
 static inline void m_addmod(u64 *r, const u64 *a, const u64 *b, u64 C, int L)
 {
@@ -491,14 +728,35 @@ static inline void m_submod(u64 *r, const u64 *a, const u64 *b, u64 C, int L)
 {
     u64 o[4];
     u64 br = w_sub(o, a, b, L);
+#ifdef BC3_CUDA
+    {
+        // Without a branch: subtract C when the first subtraction borrowed (a - b + 2^(64 L) - C is
+        // a - b + modulus). a and b may be any values below 2^(64 L), not only below the modulus; then
+        // that second subtraction can borrow too, and one more C puts it right. The result is
+        // congruent and below 2^(64 L).
+        u64 cc[4];
+        w_zero(cc, L);
+        cc[0] = C & ((u64)0 - br);
+        u64 br2 = w_sub(o, o, cc, L);
+        cc[0] = C & ((u64)0 - br2);
+        w_sub(o, o, cc, L);
+    }
+#else
     if (br) {
         u64 cc[4];
         w_zero(cc, L);
         cc[0] = C;
         w_sub(o, o, cc, L);
     }
+#endif
     w_copy(r, o, L);
 }
+// Chains of products that end in one m_norm use these; without the carry-chain routines they are the
+// ordinary, fully reduced operations.
+#ifndef MUL_LAZY
+#define MUL_LAZY(r, a, b, C, L) m_mul(r, a, b, C, L)
+#define SQR_LAZY(r, a, C, L) SQR(r, a, C, L)
+#endif
 // g^x from the byte tables of FixedPower: table[position][byte], L limbs each
 static inline void m_fixed_power(u64 *r, const u64 *x, __global const u64 *table, u64 C, int L)
 {
@@ -515,17 +773,29 @@ static inline void m_fixed_power(u64 *r, const u64 *x, __global const u64 *table
 #ifndef FP_WINDOW
 #define FP_WINDOW 8
 #endif
+// -DWINDOW_FROM_TABLE: the window sizes are not compiled in; each table carries its own in the word
+// just before its first entry (one kernel build then serves every table size)
 static inline void m_fixed_power256(u64 *r, const u64 *x, __global const u64 *table, u64 C)
 {
     u64 acc[4], e[4];
-    for (int i = 0; i < 256 / FP_WINDOW; i++) {
-        int pos = i * FP_WINDOW;
-        u64 digit = (x[pos / 64] >> (pos % 64)) & ((1UL << FP_WINDOW) - 1);
-        __global const u64 *p = table + (((ulong)i << FP_WINDOW) + digit) * 4;
+#ifdef WINDOW_FROM_TABLE
+    const int fpw = (int)table[-1];
+#else
+    const int fpw = FP_WINDOW;
+#endif
+    const int rows = (256 + fpw - 1) / fpw;
+    NOUNROLL
+    for (int i = 0; i < rows; i++) {
+        int pos = i * fpw, limb = pos / 64, sh = pos % 64;
+        u64 digit = x[limb] >> sh;
+        if (sh && limb + 1 < 4) digit |= x[limb + 1] << (64 - sh);
+        digit &= (1UL << fpw) - 1;
+        __global const u64 *p = table + (((ulong)i << fpw) + digit) * 4;
         if (i == 0) { for (int k = 0; k < 4; k++) acc[k] = p[k]; continue; }
         for (int k = 0; k < 4; k++) e[k] = p[k];
-        m_mul(acc, acc, e, C, 4);
+        MUL_LAZY(acc, acc, e, C, 4);
     }
+    m_norm(acc, C, 4);
     w_copy(r, acc, 4);
 }
 
@@ -568,13 +838,21 @@ static inline void ec_mul_jac(u64 *X, u64 *Y, u64 *Z, const u64 *scalar, int cur
         return;
     }
     int have = 0;
-    for (int d = 0; d < EC_DIGITS; d++) {
-        int pos = d * EC_WINDOW, limb = pos / 64, sh = pos % 64;
+#ifdef WINDOW_FROM_TABLE
+    const int ecw = (int)ectab[-1];
+#else
+    const int ecw = EC_WINDOW;
+#endif
+    const int digits = (256 + ecw - 1) / ecw;
+    const u64 entries = (1UL << ecw) - 1;
+    NOUNROLL
+    for (int d = 0; d < digits; d++) {
+        int pos = d * ecw, limb = pos / 64, sh = pos % 64;
         u64 b = k[limb] >> sh;
         if (sh && limb + 1 < 4) b |= k[limb + 1] << (64 - sh);
-        b &= EC_ENTRIES;
+        b &= entries;
         if (!b) continue;
-        __global const u64 *p = ectab + (((ulong)curve * EC_DIGITS + d) * EC_ENTRIES + (b - 1)) * 8;
+        __global const u64 *p = ectab + (((ulong)curve * digits + d) * entries + (b - 1)) * 8;
         u64 x2[4], y2[4];
         for (int i = 0; i < 4; i++) { x2[i] = p[i]; y2[i] = p[4 + i]; }
         if (!have) {
@@ -584,25 +862,25 @@ static inline void ec_mul_jac(u64 *X, u64 *Y, u64 *Z, const u64 *scalar, int cur
         }
         // mixed Jacobian + affine addition; the two points are never equal or opposite here
         u64 zz[4], u2[4], s2[4], h[4], hh[4], hhh[4], rr[4], v[4], t[4];
-        SQR(zz, Z, C_SECP, 4);
-        m_mul(u2, x2, zz, C_SECP, 4);
-        m_mul(s2, y2, Z, C_SECP, 4);
-        m_mul(s2, s2, zz, C_SECP, 4);
+        SQR_LAZY(zz, Z, C_SECP, 4);
+        MUL_LAZY(u2, x2, zz, C_SECP, 4);
+        MUL_LAZY(s2, y2, Z, C_SECP, 4);
+        MUL_LAZY(s2, s2, zz, C_SECP, 4);
         m_submod(h, u2, X, C_SECP, 4);
-        SQR(hh, h, C_SECP, 4);
-        m_mul(hhh, h, hh, C_SECP, 4);
+        SQR_LAZY(hh, h, C_SECP, 4);
+        MUL_LAZY(hhh, h, hh, C_SECP, 4);
         m_submod(rr, s2, Y, C_SECP, 4);
-        m_mul(v, X, hh, C_SECP, 4);
-        SQR(t, rr, C_SECP, 4);
+        MUL_LAZY(v, X, hh, C_SECP, 4);
+        SQR_LAZY(t, rr, C_SECP, 4);
         m_submod(t, t, hhh, C_SECP, 4);
         m_submod(t, t, v, C_SECP, 4);
         m_submod(t, t, v, C_SECP, 4);          // X3
         u64 y3[4];
         m_submod(y3, v, t, C_SECP, 4);
-        m_mul(y3, y3, rr, C_SECP, 4);
-        m_mul(hhh, hhh, Y, C_SECP, 4);
+        MUL_LAZY(y3, y3, rr, C_SECP, 4);
+        MUL_LAZY(hhh, hhh, Y, C_SECP, 4);
         m_submod(y3, y3, hhh, C_SECP, 4);
-        m_mul(Z, Z, h, C_SECP, 4);
+        MUL_LAZY(Z, Z, h, C_SECP, 4);
         w_copy(X, t, 4);
         w_copy(Y, y3, 4);
     }
@@ -612,8 +890,11 @@ static inline void ec_affine4(u64 X[4][4], u64 Y[4][4], u64 Z[4][4])
 {
     u64 pre[4][4], inv[4], zi[4], zi2[4];
     w_copy(pre[0], Z[0], 4);
-    for (int i = 1; i < 4; i++) m_mul(pre[i], pre[i - 1], Z[i], C_SECP, 4);
-#if defined(SAFEGCD_INV)
+    for (int i = 1; i < 4; i++) MUL_LAZY(pre[i], pre[i - 1], Z[i], C_SECP, 4);
+    m_norm(pre[3], C_SECP, 4);
+#if defined(SAFEGCD30_INV)
+    m_inv_sg30(inv, pre[3], -0x3D1, -4, MINV30_SECP);
+#elif defined(SAFEGCD_INV)
     m_inv_sg(inv, pre[3], C_SECP, MINV62_SECP);
 #elif !defined(EUCLID_INV)
     m_pow_ones(inv, pre[3], 223, 33, 0xfffffc2dUL, C_SECP);
@@ -621,11 +902,13 @@ static inline void ec_affine4(u64 X[4][4], u64 Y[4][4], u64 Z[4][4])
     m_inv(inv, pre[3], C_SECP);
 #endif
     for (int i = 3; i >= 0; i--) {
-        if (i) { m_mul(zi, inv, pre[i - 1], C_SECP, 4); m_mul(inv, inv, Z[i], C_SECP, 4); } else w_copy(zi, inv, 4);
-        SQR(zi2, zi, C_SECP, 4);
-        m_mul(X[i], X[i], zi2, C_SECP, 4);
-        m_mul(zi2, zi2, zi, C_SECP, 4);
-        m_mul(Y[i], Y[i], zi2, C_SECP, 4);
+        if (i) { MUL_LAZY(zi, inv, pre[i - 1], C_SECP, 4); MUL_LAZY(inv, inv, Z[i], C_SECP, 4); } else w_copy(zi, inv, 4);
+        SQR_LAZY(zi2, zi, C_SECP, 4);
+        MUL_LAZY(X[i], X[i], zi2, C_SECP, 4);
+        MUL_LAZY(zi2, zi2, zi, C_SECP, 4);
+        MUL_LAZY(Y[i], Y[i], zi2, C_SECP, 4);
+        m_norm(X[i], C_SECP, 4);
+        m_norm(Y[i], C_SECP, 4);
     }
 }
 
@@ -1677,6 +1960,16 @@ static inline void pow_e256(u64 *r, const u64 *a)
 
 #endif
 #endif
+// a^E as a schedule for m_pow_sched: (squarings, index of the odd power to multiply by; 255 = none)
+#define POW_SCHED64_N 14
+#define POW_SCHED64_T 4
+__constant uchar POW_SCHED64[28] = {0, 0, 5, 1, 4, 1, 8, 2, 2, 1, 4, 2, 6, 3, 4, 0, 6, 3, 3, 1, 6, 3, 3, 3, 3, 2, 5, 0};
+#define POW_SCHED128_N 26
+#define POW_SCHED128_T 8
+__constant uchar POW_SCHED128[52] = {0, 4, 5, 2, 6, 2, 5, 3, 7, 3, 5, 4, 9, 5, 3, 2, 7, 5, 4, 4, 6, 4, 5, 5, 3, 3, 5, 4, 5, 6, 4, 2, 7, 4, 4, 7, 3, 3, 5, 5, 7, 6, 5, 4, 4, 4, 5, 6, 4, 4, 1, 0};
+#define POW_SCHED256_N 42
+#define POW_SCHED256_T 16
+__constant uchar POW_SCHED256[84] = {0, 14, 5, 15, 4, 4, 7, 3, 5, 2, 7, 12, 3, 3, 7, 6, 6, 14, 2, 1, 7, 6, 6, 13, 6, 12, 7, 15, 8, 15, 6, 3, 5, 2, 3, 0, 9, 2, 5, 3, 9, 2, 5, 3, 6, 5, 6, 12, 6, 15, 4, 5, 9, 14, 6, 6, 4, 2, 7, 9, 6, 12, 7, 3, 6, 2, 5, 1, 9, 1, 9, 5, 7, 13, 5, 11, 6, 7, 6, 13, 9, 10, 5, 4};
 // generated by gen_tables.py from the node's constants.hpp
 __constant ulong BASE64[8] = {0xf70c6462eb2ae2d6UL, 0x927cb0e2c353f73eUL, 0xbf2f9516fc9c4330UL, 0xc15671f266593ff5UL, 0x762c297f71890b5eUL, 0x108c447e7ebcd488UL, 0xc24818761058e50eUL, 0x36fd1f3c7fa624b2UL};
 __constant ulong ROUND64[32] = {0x80b4847ee1d126d5UL, 0xc52a0d9a387a457bUL, 0x22e65c431bed21b2UL, 0x14667805c6955887UL, 0xe17b3ee0aa3cf44eUL, 0xd2cd9d698d6a1671UL, 0xdb425c815c0704feUL, 0x066c4ffd688e12a5UL, 0x419215840b275a8cUL, 0x369230ade1d36976UL, 0x6bab679cb1b90894UL, 0x2c1c295d2e646b3bUL, 0x3e59f4830d13644dUL, 0x1b0031adae0acaf8UL, 0x3796b541775d8e24UL, 0x2f3efa4806170292UL, 0x16075331aa74e4e4UL, 0xdae9d5b3ec6cefedUL, 0x2820ef5c65f86f0bUL, 0x7588f2cff28b3fc5UL, 0xa37049d63b598ca5UL, 0x3edd8b4d6ca62563UL, 0x43e59de592ba46a0UL, 0xcf164eec37b7f680UL, 0xffeeebd5c0653331UL, 0xebf298d3d723ccdaUL, 0xb2c336ac814e438dUL, 0xd0a3b74e43a31fb5UL, 0x1a6309def1115850UL, 0x156d245c87623bedUL, 0x81971caeb07b6180UL, 0x08cd67e5ce559832UL};
@@ -1694,7 +1987,35 @@ static inline u64 load_be64(const uchar *p)
 // r += a (mod 2^(64 L))
 #define ADD(r, a, L) w_add(r, r, a, L)
 
-#ifdef POW_GEN
+#if defined(POW_LOOP)
+// a^E by a sliding window, as loops over a schedule from gen_tables.py (-DPOW_LOOP). The straight-line
+// POW_GEN code is some 60,000 instructions for the 256-bit power alone, and code that long runs
+// slower on the card than the same work in a compact loop.
+static inline void m_pow_sched(u64 *r, const u64 *a, __constant uchar *sched, int n, int entries, u64 C, int L)
+{
+    u64 tb[16][4], a2[4], acc[4];   // tb[i] = a^(2i+1)
+    w_copy(tb[0], a, L);
+    SQR_LAZY(a2, tb[0], C, L);
+    NOUNROLL
+    for (int i = 1; i < entries; i++) MUL_LAZY(tb[i], tb[i - 1], a2, C, L);
+    w_copy(acc, tb[sched[1]], L);
+    NOUNROLL
+    for (int k = 1; k < n; k++) {
+        int ns = sched[2 * k], ix = sched[2 * k + 1];
+        NOUNROLL
+        for (int q = 0; q < ns; q++) SQR_LAZY(acc, acc, C, L);
+        if (ix != 255) MUL_LAZY(acc, acc, tb[ix], C, L);
+    }
+    m_norm(acc, C, L);
+    w_copy(r, acc, L);
+}
+static void pow_s64(u64 *r, const u64 *a) { m_pow_sched(r, a, POW_SCHED64, POW_SCHED64_N, POW_SCHED64_T, C_M64, 1); }
+static void pow_s128(u64 *r, const u64 *a) { m_pow_sched(r, a, POW_SCHED128, POW_SCHED128_N, POW_SCHED128_T, C_M128, 2); }
+static void pow_s256(u64 *r, const u64 *a) { m_pow_sched(r, a, POW_SCHED256, POW_SCHED256_N, POW_SCHED256_T, C_M256, 4); }
+#define POW_E64(r, a) pow_s64(r, a)
+#define POW_E128(r, a) pow_s128(r, a)
+#define POW_E256(r, a) pow_s256(r, a)
+#elif defined(POW_GEN)
 #define POW_E64(r, a) pow_e64(r, a)
 #define POW_E128(r, a) pow_e128(r, a)
 #define POW_E256(r, a) pow_e256(r, a)
@@ -1843,7 +2164,9 @@ static void bc3_mix512(const uchar *in, uchar *out, __global const u64 *pow64, _
         f_ch(u, k1, u2, u1, 4); ADD(k2, u, 4);
         // inverse of k2 modulo F256 (0 stays 0): k2 ^ (p - 2)
         w_copy(t, k2, 4); m_norm(t, C_F256, 4);
-#if defined(SAFEGCD_INV)
+#if defined(SAFEGCD30_INV)
+        m_inv_sg30(k3, t, -(int)C_F256, 0, MINV30_F256);
+#elif defined(SAFEGCD_INV)
         m_inv_sg(k3, t, C_F256, MINV62_F256);
 #elif !defined(EUCLID_INV)
         m_pow_ones(k3, t, 240, 16, 0x72edUL, C_F256);

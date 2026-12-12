@@ -173,6 +173,9 @@ pub fn pool_list(coin_id: &str, solo: bool, large: bool, region: Region, pings: 
     let Some(c) = coin(coin_id).filter(|c| c.mh) else { return vec![] };
     let solo_off = if solo { 10 } else { 0 };
     let gpu_port = if c.algo == Algo::Blake2b && !large { 2 } else { 0 };
+    // BC3 on a graphics card is hundreds of times faster than on a processor: start on the port with
+    // the higher difficulty (the same one --large picks) instead of flooding the pool with small shares
+    let large = large || (c.algo == Algo::Bc3Hash && !crate::gpu::list_gpus().is_empty());
     let port = c.port + solo_off + if large { 1 } else { 0 } + gpu_port;
     let eu = format!("{HOST_EU}:{port}");
     let us = format!("{HOST_US}:{port}");

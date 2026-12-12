@@ -154,21 +154,67 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
     Box::new(Bc3Miner { shared, client, handles })
 }
 
-/// Open a card: build the kernel and compare its hashes with the CPU.
-fn open_gpu(info: &GpuInfo) -> Result<Bc3Gpu, String> {
+/// A card running BC3Hash: NVIDIA cards through CUDA (faster: the kernel uses the card's carry
+/// instructions), everything else, and NVIDIA cards where CUDA does not start, through OpenCL.
+enum Card {
+    Cl(Bc3Gpu),
+    Cuda(crate::cuda::bc3_gpu::Bc3Cuda),
+}
+
+impl Card {
+    fn set_header(&mut self, h: &[u8; 80]) -> Result<(), String> {
+        match self { Card::Cl(g) => g.set_header(h), Card::Cuda(g) => g.set_header(h) }
+    }
+    fn search(&mut self, start: u32, target: &[u64; 4], count: usize) -> Result<Vec<u32>, String> {
+        match self { Card::Cl(g) => g.search(start, target, count), Card::Cuda(g) => g.search(start, target, count) }
+    }
+    fn path(&self) -> String {
+        match self { Card::Cl(_) => "OpenCL".into(), Card::Cuda(g) => format!("CUDA ({} registers, {}/{}-bit tables)", g.registers(), g.ec_window, g.fp_window) }
+    }
+}
+
+/// The CUDA number of an OpenCL-listed NVIDIA card: matched by PCI bus, else by position.
+fn cuda_index(info: &GpuInfo) -> Option<usize> {
+    let cards = crate::cuda::devices();
+    if let Some(bus) = info.pci_bus {
+        if let Some(d) = cards.iter().find(|d| d.pci_bus == Some(bus)) {
+            return Some(d.index);
+        }
+    }
+    cards.get(info.nvidia_index).map(|d| d.index)
+}
+
+/// Open a card: load the kernel and compare its hashes with the CPU. MH_BC3_CUDA=0 forces OpenCL.
+fn open_gpu(info: &GpuInfo, log: &Log) -> Result<Card, String> {
+    if info.nvidia && std::env::var("MH_BC3_CUDA").map(|v| v != "0").unwrap_or(true) {
+        if let Some(index) = cuda_index(info) {
+            let opened = crate::cuda::bc3_gpu::Bc3Cuda::open(index, info.memory).and_then(|mut g| {
+                // MH_BC3_NOCHECK: skip the comparison (only for timing experimental kernels; results are still
+                // checked on the CPU before they are sent)
+                if std::env::var("MH_BC3_NOCHECK").is_err() {
+                    crate::gpu::bc3_cl::check_against_cpu(64, |h| g.hash_headers(h))?;
+                }
+                Ok(g)
+            });
+            match opened {
+                Ok(g) => return Ok(Card::Cuda(g)),
+                Err(e) => log(&format!("GPU{}: CUDA did not start ({e}); using OpenCL", info.index)),
+            }
+        }
+    }
     let mut g = Bc3Gpu::open(info)?;
     g.self_check(64)?;
-    Ok(g)
+    Ok(Card::Cl(g))
 }
 
 fn gpu_worker(gi: usize, threads: usize, info: GpuInfo, sh: Arc<Shared>, client: Client, log: Log) {
     let name = format!("GPU{}", info.index);
     log(&format!("{name}: preparing the BC3Hash kernel (this can take a minute the first time)"));
-    let mut gpu = match open_gpu(&info) {
+    let mut gpu = match open_gpu(&info, &log) {
         Ok(g) => g,
         Err(e) => { log(&format!("{name}: could not start: {e}")); return; }
     };
-    log(&format!("{name}: BC3Hash kernel ready (checked against the CPU)"));
+    log(&format!("{name}: BC3Hash kernel ready on {} (checked against the CPU)", gpu.path()));
     let mut batch: usize = 1 << 10;
     // extranonce2: cards count down from 0xff in the top byte (CPU threads count up from 0)
     let mut en2_counter: u64 = 0;
@@ -291,11 +337,11 @@ pub fn bench_gpu(gpus: &[usize], secs: u64, log: Log) -> f64 {
     let mut total = 0.0;
     for info in infos {
         let t = Instant::now();
-        let mut g = match open_gpu(&info) {
+        let mut g = match open_gpu(&info, &log) {
             Ok(g) => g,
             Err(e) => { log(&format!("GPU{}: {e}", info.index)); continue; }
         };
-        log(&format!("GPU{} {}: kernel built and checked against the CPU in {:.1}s", info.index, info.name, t.elapsed().as_secs_f64()));
+        log(&format!("GPU{} {}: {} kernel ready and checked against the CPU in {:.1}s", info.index, info.name, g.path(), t.elapsed().as_secs_f64()));
         let _ = g.set_header(&[9u8; 80]);
         let none = [0u64; 4];
         let mut batch = 1usize << 10;
@@ -310,7 +356,10 @@ pub fn bench_gpu(gpus: &[usize], secs: u64, log: Log) -> f64 {
         let t0 = Instant::now();
         let mut done = 0u64;
         while t0.elapsed().as_secs() < secs {
-            let _ = g.search(n, &none, batch);
+            if let Err(e) = g.search(n, &none, batch) {
+                log(&format!("GPU{}: {e}", info.index));
+                break;
+            }
             n = n.wrapping_add(batch as u32);
             done += batch as u64;
         }

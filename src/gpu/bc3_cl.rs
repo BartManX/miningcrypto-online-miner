@@ -1,6 +1,8 @@
-//! BC3Hash (BitcoinIII) on the GPU, kernel in kernels/bc3.cl. The card hashes the 80-byte header for
-//! a range of nonces and reports the ones at or below the share target; every reported nonce is
-//! hashed again on the CPU with the node's own code before it goes to the pool.
+//! BC3Hash (BitcoinIII) on the GPU through OpenCL, kernel in kernels/bc3.cl. NVIDIA cards normally
+//! use the faster CUDA build of the same kernel (`cuda::bc3_gpu`); this is the path for every other
+//! card. The card hashes the 80-byte header for a range of nonces and reports the ones at or below
+//! the share target; every reported nonce is hashed again on the CPU with the node's own code before
+//! it goes to the pool.
 
 use super::cl::GpuInfo;
 use opencl3::command_queue::CommandQueue;
@@ -16,15 +18,15 @@ pub const MAX_RESULTS: usize = 31;
 
 const KERNEL: &str = include_str!("../../kernels/bc3.cl");
 /// The node's lookup tables, as 64-bit little-endian words (tools/bc3gpu/gen_tables.py).
-const POW64: &[u8] = include_bytes!("../../assets/bc3/pow64.bin");
-const POW128: &[u8] = include_bytes!("../../assets/bc3/pow128.bin");
-const POW256: &[u8] = include_bytes!("../../assets/bc3/pow256.bin");
+pub(crate) const POW64: &[u8] = include_bytes!("../../assets/bc3/pow64.bin");
+pub(crate) const POW128: &[u8] = include_bytes!("../../assets/bc3/pow128.bin");
+pub(crate) const POW256: &[u8] = include_bytes!("../../assets/bc3/pow256.bin");
 
 fn e<T: std::fmt::Display>(x: T) -> String {
     x.to_string()
 }
 
-fn words(b: &[u8]) -> Vec<u64> {
+pub(crate) fn words(b: &[u8]) -> Vec<u64> {
     b.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect()
 }
 
@@ -61,7 +63,7 @@ pub fn target_limbs(diff: f64) -> [u64; 4] {
 }
 
 /// The curve table for a window, built once per run and shared by all cards.
-fn ec_table_cached(window: u32) -> std::sync::Arc<Vec<u64>> {
+pub(crate) fn ec_table_cached(window: u32) -> std::sync::Arc<Vec<u64>> {
     static CACHE: std::sync::Mutex<Vec<(u32, std::sync::Arc<Vec<u64>>)>> = std::sync::Mutex::new(Vec::new());
     let mut c = CACHE.lock().unwrap();
     if let Some((_, t)) = c.iter().find(|(w, _)| *w == window) {
@@ -72,9 +74,16 @@ fn ec_table_cached(window: u32) -> std::sync::Arc<Vec<u64>> {
     t
 }
 
-fn pow256_table_cached() -> std::sync::Arc<Vec<u64>> {
-    static CACHE: std::sync::OnceLock<std::sync::Arc<Vec<u64>>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Arc::new(super::bc3_tables::pow256_table(16))).clone()
+/// The fixed-base power table for a window, built once per run and shared by all cards.
+pub(crate) fn pow256_table_cached(window: u32) -> std::sync::Arc<Vec<u64>> {
+    static CACHE: std::sync::Mutex<Vec<(u32, std::sync::Arc<Vec<u64>>)>> = std::sync::Mutex::new(Vec::new());
+    let mut c = CACHE.lock().unwrap();
+    if let Some((_, t)) = c.iter().find(|(w, _)| *w == window) {
+        return t.clone();
+    }
+    let t = std::sync::Arc::new(super::bc3_tables::pow256_table(window));
+    c.push((window, t.clone()));
+    t
 }
 
 pub struct Bc3Gpu {
@@ -102,9 +111,10 @@ impl Bc3Gpu {
         // MH_BC3_CLOPTS: extra compiler options, e.g. -DPOW_WINDOW or -DNO_SQR (kernel variants to compare on a card)
         // the same room decides the fixed-base power table: 16-bit rows (34 MB) or the 8-bit ones built in
         let fp_window: u32 = if window >= 16 { 16 } else { 8 };
-        // Straight-line powers (4-bit sliding window) and the branch-free inverse measured fastest on an
-        // RTX 5060 Ti; MH_BC3_CLOPTS replaces these two switches when it is set.
-        let variant = std::env::var("MH_BC3_CLOPTS").unwrap_or_else(|_| "-DPOW_GEN=4 -DSAFEGCD_INV".into());
+        // Straight-line powers (4-bit sliding window) and the branch-free inverse on 30-bit limbs measured
+        // fastest on an RTX 5060 Ti (337 kH/s; 308 with the 62-bit-limb inverse -DSAFEGCD_INV);
+        // MH_BC3_CLOPTS replaces these two switches when it is set.
+        let variant = std::env::var("MH_BC3_CLOPTS").unwrap_or_else(|_| "-DPOW_GEN=4 -DSAFEGCD30_INV".into());
         let opts = format!("-cl-std=CL1.2 -DEC_WINDOW={window} -DFP_WINDOW={fp_window} {variant}");
         // MH_BC3_KERNEL: kernel source from a file instead of the built-in one (development)
         let from_file = std::env::var("MH_BC3_KERNEL").ok().and_then(|p| std::fs::read_to_string(p).ok());
@@ -125,7 +135,7 @@ impl Bc3Gpu {
         let mut ecb = unsafe { Buffer::<cl_ulong>::create(&context, CL_MEM_READ_ONLY, ec.len(), ptr::null_mut()).map_err(e)? };
         unsafe { queue.enqueue_write_buffer(&mut ecb, CL_BLOCKING, 0, &ec, &[]).map_err(e)? };
         let p256 = if fp_window == 16 {
-            let t = pow256_table_cached();
+            let t = pow256_table_cached(16);
             let mut b = unsafe { Buffer::<cl_ulong>::create(&context, CL_MEM_READ_ONLY, t.len(), ptr::null_mut()).map_err(e)? };
             unsafe { queue.enqueue_write_buffer(&mut b, CL_BLOCKING, 0, &t, &[]).map_err(e)? };
             b
@@ -184,27 +194,35 @@ impl Bc3Gpu {
 
     /// Compare `n` GPU hashes (real blocks first, then varied headers) with the CPU.
     pub fn self_check(&mut self, n: usize) -> Result<(), String> {
-        if !crate::bc3::ready() {
-            return Err("the CPU BC3Hash self-test failed".into());
-        }
-        let mut headers: Vec<[u8; 80]> = crate::bc3::SELFTEST_BLOCKS.iter().map(|(_, _, h)| hex::decode(h).unwrap().try_into().unwrap()).collect();
-        let mut x = 0x9e37_79b9_7f4a_7c15u64;
-        while headers.len() < n.max(headers.len()) {
-            let mut h = [0u8; 80];
-            for b in h.iter_mut() {
-                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
-                *b = x as u8;
-            }
-            headers.push(h);
-        }
-        let got = self.hash_headers(&headers)?;
-        for (i, (h, g)) in headers.iter().zip(got.iter()).enumerate() {
-            if *g != crate::bc3::hash(h) {
-                return Err(format!("BC3Hash GPU hash differs from the CPU at item {i}"));
-            }
-        }
-        Ok(())
+        check_against_cpu(n, |h| self.hash_headers(h))
     }
+}
+
+/// Hash `n` headers (real blocks first, then varied ones) with `gpu` and compare with the CPU.
+pub fn check_against_cpu(n: usize, mut gpu: impl FnMut(&[[u8; 80]]) -> Result<Vec<[u8; 32]>, String>) -> Result<(), String> {
+    if !crate::bc3::ready() {
+        return Err("the CPU BC3Hash self-test failed".into());
+    }
+    let mut headers: Vec<[u8; 80]> = crate::bc3::SELFTEST_BLOCKS.iter().map(|(_, _, h)| hex::decode(h).unwrap().try_into().unwrap()).collect();
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    while headers.len() < n.max(headers.len()) {
+        let mut h = [0u8; 80];
+        for b in h.iter_mut() {
+            x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+            *b = x as u8;
+        }
+        headers.push(h);
+    }
+    let got = gpu(&headers)?;
+    if got.len() != headers.len() {
+        return Err("the GPU returned too few hashes".into());
+    }
+    for (i, (h, g)) in headers.iter().zip(got.iter()).enumerate() {
+        if *g != crate::bc3::hash(h) {
+            return Err(format!("BC3Hash GPU hash differs from the CPU at item {i}"));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

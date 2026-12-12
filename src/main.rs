@@ -96,6 +96,12 @@ fn main() {
     banner();
     let log: Log = Arc::new(|m: &str| println!("[{}] {m}", engine::timestamp()));
 
+    if let Ok(p) = std::env::var("MH_PTX_BENCH") {
+        if let Err(e) = mhminer::cuda::ptxbench::run(&p) {
+            println!(" kernel timing failed: {e}");
+        }
+        return;
+    }
     if args.cuda_probe && std::env::var("MH_MMA_BENCH").is_ok() {
         match mhminer::cuda::bench::run() {
             Ok(t) => print!("{t}"),

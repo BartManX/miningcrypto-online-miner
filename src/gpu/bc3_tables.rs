@@ -170,7 +170,7 @@ const C_F256: u64 = 36113;
 /// g256^x from table[row][digit]: for each `window`-bit digit position, every power g^(j * 2^(window * row)),
 /// j = 0..2^window. `window` must divide 256 (8 or 16).
 pub fn pow256_table(window: u32) -> Vec<u64> {
-    let rows = 256 / window as usize;
+    let rows = (256 + window as usize - 1) / window as usize;
     let n = 1usize << window;
     let mut out = Vec::with_capacity(rows * n * 4);
     let mut base = G256;

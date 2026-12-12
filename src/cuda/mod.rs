@@ -2,9 +2,11 @@
 //! (`nvcuda.dll` / `libcuda.so.1`). Nothing from NVIDIA's toolkit is needed or shipped: kernels
 //! are PTX text built ahead of time (see `kernels/`), which the driver compiles for the card.
 
+pub mod bc3_gpu;
 pub mod pearl_gpu;
 pub mod bench;
 pub mod probe;
+pub mod ptxbench;
 
 use libloading::{Library, Symbol};
 use std::ffi::{CString, c_char, c_int, c_uint, c_void};
@@ -24,6 +26,7 @@ struct Api {
     ctx_destroy: unsafe extern "C" fn(*mut c_void) -> Res,
     ctx_sync: unsafe extern "C" fn() -> Res,
     module_load: unsafe extern "C" fn(*mut *mut c_void, *const c_void) -> Res,
+    module_load_ex: unsafe extern "C" fn(*mut *mut c_void, *const c_void, c_uint, *mut c_int, *mut *mut c_void) -> Res,
     module_fn: unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *const c_char) -> Res,
     func_attr: unsafe extern "C" fn(*mut c_int, c_int, *mut c_void) -> Res,
     mem_alloc: unsafe extern "C" fn(*mut u64, usize) -> Res,
@@ -59,6 +62,7 @@ fn api() -> Option<&'static Api> {
             ctx_destroy: sym!(b"cuCtxDestroy_v2\0"),
             ctx_sync: sym!(b"cuCtxSynchronize\0"),
             module_load: sym!(b"cuModuleLoadData\0"),
+            module_load_ex: sym!(b"cuModuleLoadDataEx\0"),
             module_fn: sym!(b"cuModuleGetFunction\0"),
             func_attr: sym!(b"cuFuncGetAttribute\0"),
             mem_alloc: sym!(b"cuMemAlloc_v2\0"),
@@ -165,6 +169,18 @@ impl Context {
         let text = CString::new(ptx).map_err(|_| "PTX contains a NUL byte")?;
         let mut m = std::ptr::null_mut();
         check("loading the GPU program", unsafe { (api().unwrap().module_load)(&mut m, text.as_ptr() as *const c_void) })?;
+        Ok(Module(m))
+    }
+
+    /// Load PTX text with a cap on the registers each thread may use. Fewer registers let more
+    /// threads run at once on each part of the card; values that do not fit go to slower memory.
+    pub fn module_max_registers(&self, ptx: &str, registers: u32) -> Result<Module, String> {
+        let text = CString::new(ptx).map_err(|_| "PTX contains a NUL byte")?;
+        let mut m = std::ptr::null_mut();
+        // option 0 = CU_JIT_MAX_REGISTERS; its value travels in the pointer slot
+        let mut opts = [0 as c_int];
+        let mut vals = [registers as usize as *mut c_void];
+        check("loading the GPU program", unsafe { (api().unwrap().module_load_ex)(&mut m, text.as_ptr() as *const c_void, 1, opts.as_mut_ptr(), vals.as_mut_ptr()) })?;
         Ok(Module(m))
     }
 
