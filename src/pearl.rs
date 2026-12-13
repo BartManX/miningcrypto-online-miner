@@ -80,7 +80,7 @@ impl Xs {
             let mut r = self.next();
             for _ in 0..8 {
                 if v.len() < len {
-                    v.push(((r & 0xff) % 129) as i8 - 64);
+                    v.push((((r & 0xff) % 129) as i16 - 64) as i8);
                 }
                 r >>= 8;
             }
