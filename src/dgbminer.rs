@@ -306,14 +306,18 @@ impl Backend for DgbMiner {
 }
 
 pub fn dgb_algo(a: Algo) -> DgbAlgo {
-    if a == Algo::Qubit { DgbAlgo::Qubit } else { DgbAlgo::Skein }
+    match a {
+        Algo::Qubit => DgbAlgo::Qubit,
+        Algo::Scrypt => DgbAlgo::Scrypt,
+        _ => DgbAlgo::Skein,
+    }
 }
 
 pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log: Log) -> Box<dyn Backend> {
     let algo = dgb_algo(cfg.algo);
     let gpus: Vec<GpuInfo> = crate::gpu::list_gpus().into_iter().filter(|g| cfg.gpus.is_empty() || cfg.gpus.contains(&g.index)).collect();
     if gpus.is_empty() {
-        log("no graphics card found: DigiByte Skein and Qubit need an NVIDIA or AMD GPU with its normal driver");
+        log(&format!("no graphics card found: {} needs an NVIDIA or AMD GPU with its normal driver", cfg.algo.name()));
         stats.set_status("no GPU");
     }
     for g in &gpus {
@@ -377,7 +381,7 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
                     }
                     Ok(Msg::Job(mut w, clean)) => {
                         w.difficulty = f64::from_bits(sh.diff.load(Ordering::SeqCst));
-                        // DigiByte has a block every 15 s; only mention jobs when the difficulty changes
+                        // DigiByte and Blazecoin have a block every 15-30 s; only mention jobs when the difficulty changes
                         let prev = sh.work.read().unwrap().as_ref().map(|p| p.difficulty);
                         if clean && prev != Some(w.difficulty) {
                             lg(&format!("new job  diff {}", short_diff(w.difficulty)));
@@ -432,7 +436,9 @@ fn gpu_worker(gi: usize, info: GpuInfo, algo: DgbAlgo, sh: Arc<Shared>, client: 
             let diff = f64::from_bits(sh.diff.load(Ordering::Relaxed));
             let count = batch.min(((1u64 << 32) - nonce) as usize);
             let t0 = Instant::now();
-            let found = match gpu.search(nonce as u32, target_hi(diff), count) {
+            // Scrypt pools count difficulty 65536 times finer than Bitcoin's (difficulty 1 = 2^16 hashes)
+            let pdiff = diff / algo.share_multiplier();
+            let found = match gpu.search(nonce as u32, target_hi(pdiff), count) {
                 Ok(f) => f,
                 Err(e) => { log(&format!("{name}: {e}")); std::thread::sleep(Duration::from_secs(5)); break; }
             };
@@ -444,9 +450,9 @@ fn gpu_worker(gi: usize, info: GpuInfo, algo: DgbAlgo, sh: Arc<Shared>, client: 
             for nc in found {
                 header[76..].copy_from_slice(&nc.to_le_bytes());
                 let h = algo.hash(&header);
-                if hash_difficulty(&h) >= diff * 0.999 {
+                if hash_difficulty(&h) >= pdiff * 0.999 {
                     client.submit(&work, &en2, nc);
-                } else if u64::from_le_bytes(h[24..].try_into().unwrap()) > target_hi(diff) {
+                } else if u64::from_le_bytes(h[24..].try_into().unwrap()) > target_hi(pdiff) {
                     log(&format!("{name}: a GPU result failed the CPU check (unstable overclock?)"));
                 }
             }

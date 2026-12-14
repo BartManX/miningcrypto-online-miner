@@ -167,6 +167,8 @@ impl Device {
                 Algo::Pearl => pearl_cards.contains(index),
                 // EXCC is not part of profit switching (its speed is in solutions, not hashes)
                 Algo::Equihash1445 => false,
+                // Scrypt is ASIC territory: a card earns too little to be worth switching to
+                Algo::Scrypt => false,
                 a => a.gpu() || a == Algo::QPow || a == Algo::Bc3Hash,
             },
         }

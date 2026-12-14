@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[derive(Parser, Debug)]
 #[command(name = "mhminer", version, about = "Miners Haven Miner - RandomX CPU miner for theminershaven.org")]
 struct Args {
-    /// Coin to mine: qrl, qtc, abrs, fpow, firo, zano, prl, erg, xbtc, north, vrsc, bc3 or excc. Picks the Miners Haven pool and port for you.
+    /// Coin to mine: qrl, qtc, abrs, fpow, firo, zano, prl, erg, xbtc, north, vrsc, bc3, excc or blz. Picks the Miners Haven pool and port for you.
     /// With --pool, any coin of the same algorithm works (e.g. qrl for Monero, abrs for Ravencoin);
     /// dgb-skein and dgb-qubit work with --pool only.
     #[arg(long, default_value = "qrl")]
@@ -205,7 +205,7 @@ fn main() {
                 let rate = mhminer::blake2bminer::bench(&args.gpus, secs, log);
                 println!(" benchmark BLAKE2b: {}", hr(rate));
             }
-            a @ (engine::Algo::Skein | engine::Algo::Qubit) => {
+            a @ (engine::Algo::Skein | engine::Algo::Qubit | engine::Algo::Scrypt) => {
                 let rate = mhminer::dgbminer::bench(a, &args.gpus, secs, log);
                 println!(" benchmark {}: {}", a.name(), hr(rate));
             }

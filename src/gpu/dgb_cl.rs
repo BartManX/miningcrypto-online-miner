@@ -1,5 +1,6 @@
-//! DigiByte Skein and Qubit on the GPU. The kernels are the sphlib reference code (MIT, Projet
-//! RNRT SAPHIR) compiled as OpenCL C, with a small driver in kernels/dgb.cl.
+//! DigiByte Skein and Qubit, and Scrypt, on the GPU. The Skein and Qubit kernels are the sphlib
+//! reference code (MIT, Projet RNRT SAPHIR) compiled as OpenCL C, with a small driver in
+//! kernels/dgb.cl; Scrypt is kernels/scrypt.cl, with its scratchpad in card memory.
 
 use super::cl::GpuInfo;
 use opencl3::command_queue::CommandQueue;
@@ -17,6 +18,8 @@ pub const MAX_RESULTS: usize = 31;
 pub enum DgbAlgo {
     Skein,
     Qubit,
+    /// Scrypt (N=1024, r=1, p=1) of the header, salted with itself (Litecoin, Dogecoin, Blazecoin)
+    Scrypt,
 }
 
 impl DgbAlgo {
@@ -25,8 +28,34 @@ impl DgbAlgo {
         match self {
             DgbAlgo::Skein => crate::sph::skein(header),
             DgbAlgo::Qubit => crate::sph::qubit(header),
+            DgbAlgo::Scrypt => scrypt_hash(header),
         }
     }
+
+    /// How much finer the pool counts difficulty than Bitcoin does (Scrypt pools: 65536).
+    pub fn share_multiplier(self) -> f64 {
+        if self == DgbAlgo::Scrypt { 65536.0 } else { 1.0 }
+    }
+}
+
+/// CPU reference Scrypt of a block header: scrypt(N=1024, r=1, p=1) with the header as both
+/// password and salt, 32 bytes out.
+pub fn scrypt_hash(header: &[u8]) -> [u8; 32] {
+    let params = scrypt::Params::new(10, 1, 1, 32).expect("scrypt parameters");
+    let mut out = [0u8; 32];
+    scrypt::scrypt(header, header, &params, &mut out).expect("scrypt output length");
+    out
+}
+
+/// Scrypt keeps every LOOKUP_GAP-th scratchpad block and recomputes the others (less memory traffic,
+/// more arithmetic). MH_SCRYPT_GAP overrides it (1, 2, 4 or 8).
+fn scrypt_gap() -> usize {
+    std::env::var("MH_SCRYPT_GAP").ok().and_then(|v| v.parse().ok()).filter(|g: &usize| [1, 2, 4, 8].contains(g)).unwrap_or(4)
+}
+
+/// Scratchpad bytes per work item.
+fn scrypt_item_bytes() -> usize {
+    1024 / scrypt_gap() * 128
 }
 
 const PRELUDE: &str = include_str!("../../kernels/sph_cl.h");
@@ -72,9 +101,13 @@ fn port(text: &str, prefix: &str, undef: bool) -> String {
 }
 
 pub fn source(algo: DgbAlgo) -> String {
+    if algo == DgbAlgo::Scrypt {
+        return include_str!("../../kernels/scrypt.cl").to_string();
+    }
     let mut s = String::from(PRELUDE);
     let files: &[(&str, &str, &str)] = match algo {
         DgbAlgo::Skein => &[("skein", include_str!("../../native/sph/sph_skein.h"), include_str!("../../native/sph/sph_skein.c"))],
+        DgbAlgo::Scrypt => &[],
         DgbAlgo::Qubit => &[
             ("luffa", include_str!("../../native/sph/sph_luffa.h"), include_str!("../../native/sph/sph_luffa.c")),
             ("cube", include_str!("../../native/sph/sph_cubehash.h"), include_str!("../../native/sph/sph_cubehash.c")),
@@ -108,6 +141,9 @@ pub struct DgbGpu {
     results: Buffer<cl_uint>,
     debug: Option<Buffer<cl_uint>>,
     group: usize,
+    /// Scrypt: the scratchpad and how many work items one launch may run with it
+    scratch: Option<Buffer<cl_uint>>,
+    max_items: usize,
 }
 
 impl DgbGpu {
@@ -116,10 +152,14 @@ impl DgbGpu {
         let context = Context::from_device(&device).map_err(e)?;
         #[allow(deprecated)]
         let queue = CommandQueue::create_default(&context, 0).map_err(e)?;
-        let opts = format!("-cl-std=CL1.2 {} {}", match algo { DgbAlgo::Skein => "-DALGO_SKEIN", DgbAlgo::Qubit => "-DALGO_QUBIT" },
+        let opts = format!("-cl-std=CL1.2 {} {}", match algo {
+                DgbAlgo::Skein => "-DALGO_SKEIN".to_string(),
+                DgbAlgo::Qubit => "-DALGO_QUBIT".to_string(),
+                DgbAlgo::Scrypt => format!("-DLOOKUP_GAP={}", scrypt_gap()),
+            },
             if debug_threads > 0 { "-DDEBUG_OUT" } else { "" });
         let program = Program::create_and_build_from_source(&context, &source(algo), &opts).map_err(|l| format!("{algo:?} kernel: {l}"))?;
-        let kernel = Kernel::create(&program, "dgb_search").map_err(e)?;
+        let kernel = Kernel::create(&program, if algo == DgbAlgo::Scrypt { "scrypt_search" } else { "dgb_search" }).map_err(e)?;
         let header = unsafe { Buffer::<cl_uint>::create(&context, CL_MEM_READ_ONLY, 20, ptr::null_mut()).map_err(e)? };
         let results = unsafe { Buffer::<cl_uint>::create(&context, CL_MEM_READ_WRITE, 1 + MAX_RESULTS, ptr::null_mut()).map_err(e)? };
         let debug = if debug_threads > 0 {
@@ -128,7 +168,18 @@ impl DgbGpu {
             None
         };
         let group = std::env::var("MH_DGB_GROUP").ok().and_then(|v| v.parse().ok()).unwrap_or(64);
-        Ok(DgbGpu { algo, queue, kernel, _program: program, header, results, debug, group })
+        let (scratch, max_items) = if algo == DgbAlgo::Scrypt {
+            // as many work items as the card's largest single buffer allows, at most 1.5 GB of scratchpad
+            let limit = if info.max_alloc > 0 { (info.max_alloc as usize).min(3 << 29) } else { 1 << 30 };
+            let wanted: usize = std::env::var("MH_SCRYPT_ITEMS").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+            let items = (limit / scrypt_item_bytes()).min(wanted).max(debug_threads).max(group) / group * group;
+            let words = items * scrypt_item_bytes() / 4;
+            let b = unsafe { Buffer::<cl_uint>::create(&context, CL_MEM_READ_WRITE, words, ptr::null_mut()).map_err(|x| format!("scrypt scratchpad ({} MB): {x}", words * 4 >> 20))? };
+            (Some(b), items)
+        } else {
+            (None, usize::MAX)
+        };
+        Ok(DgbGpu { algo, queue, kernel, _program: program, header, results, debug, group, scratch, max_items })
     }
 
     /// The first 76 bytes of the header (the nonce is filled in on the card).
@@ -145,15 +196,24 @@ impl DgbGpu {
     pub fn search(&mut self, start: u32, target: u64, count: usize) -> Result<Vec<u32>, String> {
         let zero = [0 as cl_uint; 1];
         unsafe { self.queue.enqueue_write_buffer(&mut self.results, CL_BLOCKING, 0, &zero, &[]).map_err(e)? };
-        let global = count.div_ceil(self.group) * self.group;
-        let (s, t): (cl_uint, cl_ulong) = (start, target);
-        unsafe {
-            let mut k = ExecuteKernel::new(&self.kernel);
-            k.set_arg(&self.header).set_arg(&s).set_arg(&t).set_arg(&self.results);
-            if let Some(d) = &self.debug {
-                k.set_arg(d);
+        let total = count.div_ceil(self.group) * self.group;
+        let mut done = 0usize;
+        // Scrypt: one launch per scratchpad-full of work items
+        while done < total {
+            let global = (total - done).min(self.max_items);
+            let (s, t): (cl_uint, cl_ulong) = (start.wrapping_add(done as u32), target);
+            unsafe {
+                let mut k = ExecuteKernel::new(&self.kernel);
+                k.set_arg(&self.header).set_arg(&s).set_arg(&t).set_arg(&self.results);
+                if let Some(v) = &self.scratch {
+                    k.set_arg(v);
+                }
+                if let Some(d) = &self.debug {
+                    k.set_arg(d);
+                }
+                k.set_global_work_size(global).set_local_work_size(self.group).enqueue_nd_range(&self.queue).map_err(e)?;
             }
-            k.set_global_work_size(global).set_local_work_size(self.group).enqueue_nd_range(&self.queue).map_err(e)?;
+            done += global;
         }
         let mut out = vec![0 as cl_uint; 1 + MAX_RESULTS];
         unsafe { self.queue.enqueue_read_buffer(&self.results, CL_BLOCKING, 0, &mut out, &[]).map_err(e)? };
@@ -209,6 +269,13 @@ mod tests {
     fn gpu_qubit_matches_cpu() {
         if let Some(info) = first_device() {
             DgbGpu::self_check(&info, DgbAlgo::Qubit, 64).unwrap();
+        }
+    }
+
+    #[test]
+    fn gpu_scrypt_matches_cpu() {
+        if let Some(info) = first_device() {
+            DgbGpu::self_check(&info, DgbAlgo::Scrypt, 128).unwrap();
         }
     }
 

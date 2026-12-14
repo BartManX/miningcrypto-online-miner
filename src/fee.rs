@@ -36,6 +36,7 @@ pub(crate) const VRSC: &str = "RLQRnyRXCLF1yRJPjsCjLduNrcskU9LKFF";
 const BC3: &str = "bc1q00rnjdyeq5295x6uql5clnwd9ynck4m43724et";
 /// ExchangeCoin: the Miners Haven EXCC pool wallet
 const EXCC: &str = "22u3GQowUoyUQAA23TxucCkuhHDdkFVZqbA9";
+const BLZ: &str = "BbYPf7aa6ao8xcZozimU2ewxiu2sYHSXCM";
 const ZANO: &str = "ZxC6oSspTSvh3LGMwKwSwjcrrMokfK1UwHyW9N2tBM9V7ynwYJ28aeJgdNUjUmeRfFQSWtVGPiyuKd7e9vzQJBiv2sgivyeeb";
 
 /// Where to connect and who to log in as.
@@ -115,6 +116,7 @@ fn same_coin_wallet(algo: Algo, w: &str) -> Option<&'static str> {
         Algo::VerusHash if base58_34('R') && !VRSC.is_empty() => Some(VRSC),
         Algo::Bc3Hash if w.starts_with("bc1") || ((w.starts_with('1') || w.starts_with('3')) && (26..=35).contains(&w.len())) => Some(BC3),
         Algo::Equihash1445 if w.starts_with("22") && w.len() == 35 => Some(EXCC),
+        Algo::Scrypt if base58_34('B') => Some(BLZ),
         _ => None,
     }
 }
@@ -145,6 +147,7 @@ pub fn plan(cfg: &Config) -> Option<Dest> {
         Algo::VerusHash => ("vrsc", VRSC),
         Algo::Bc3Hash => ("bc3", BC3),
         Algo::Equihash1445 => ("excc", EXCC),
+        Algo::Scrypt => ("blz", BLZ),
     };
     if w.is_empty() {
         return None;

@@ -39,6 +39,8 @@ pub enum Algo {
     Bc3Hash,
     /// ExchangeCoin (EXCC): Equihash (144,5) over the coin's Decred-style stratum, NVIDIA cards
     Equihash1445,
+    /// Scrypt (N=1024, r=1, p=1): Blazecoin, Litecoin, Dogecoin; graphics card
+    Scrypt,
 }
 
 impl Algo {
@@ -59,11 +61,12 @@ impl Algo {
             Algo::VerusHash => "VerusHash",
             Algo::Bc3Hash => "BC3Hash",
             Algo::Equihash1445 => "Equihash 144,5",
+            Algo::Scrypt => "Scrypt",
         }
     }
     /// GPU only (no CPU mining)
     pub fn gpu(self) -> bool {
-        matches!(self, Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Skein | Algo::Qubit | Algo::Autolykos | Algo::Blake2b | Algo::Equihash1445)
+        matches!(self, Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Skein | Algo::Qubit | Algo::Autolykos | Algo::Blake2b | Algo::Equihash1445 | Algo::Scrypt)
     }
     /// can use graphics cards
     pub fn gpu_capable(self) -> bool {
@@ -104,6 +107,8 @@ pub const COINS: &[Coin] = &[
     Coin { id: "vrsc", symbol: "VRSC", name: "Verus", algo: Algo::VerusHash, port: 3531, us: true, mh: true },
     Coin { id: "bc3", symbol: "BC3", name: "BitcoinIII", algo: Algo::Bc3Hash, port: 3611, us: true, mh: true },
     Coin { id: "excc", symbol: "EXCC", name: "ExchangeCoin", algo: Algo::Equihash1445, port: 3631, us: true, mh: true },
+    // the Scrypt parent chain; DOGE, SOQ, DINGO and PEP are merge-mined with it on the pool
+    Coin { id: "blz", symbol: "BLZ", name: "Blazecoin", algo: Algo::Scrypt, port: 3651, us: true, mh: true },
 ];
 
 pub fn coin(id: &str) -> Option<&'static Coin> {
@@ -369,7 +374,7 @@ impl Engine {
             Algo::QPow => crate::qtcminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ => crate::gpu::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Pearl => crate::pearlminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
-            Algo::Skein | Algo::Qubit => crate::dgbminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::Skein | Algo::Qubit | Algo::Scrypt => crate::dgbminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Autolykos => crate::ergominer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Blake2b => crate::blake2bminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::RandomNorth => crate::northminer::start(&cfg, route.clone(), stats.clone(), log.clone()),

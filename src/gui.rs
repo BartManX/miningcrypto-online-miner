@@ -28,7 +28,7 @@ const INPUT: Color32 = Color32::from_rgb(0x07, 0x0d, 0x1a);
 const SOFT: Color32 = Color32::from_rgb(0xb8, 0xc2, 0xd6);
 
 /// Algorithms offered for other pools: (settings id, algorithm, label)
-const ALGOS: [(&str, engine::Algo, &str); 15] = [
+const ALGOS: [(&str, engine::Algo, &str); 16] = [
     ("randomx", engine::Algo::RandomX, "RandomX  -  CPU  (Monero, QRL)"),
     ("kawpow", engine::Algo::KawPow, "KawPoW  -  GPU  (Ravencoin, Neoxa)"),
     ("firopow", engine::Algo::FiroPow, "FiroPoW  -  GPU  (Firo)"),
@@ -44,6 +44,7 @@ const ALGOS: [(&str, engine::Algo, &str); 15] = [
     ("verushash", engine::Algo::VerusHash, "VerusHash  -  CPU  (Verus)"),
     ("bc3hash", engine::Algo::Bc3Hash, "BC3Hash  -  GPU + CPU  (BitcoinIII)"),
     ("equihash1445", engine::Algo::Equihash1445, "Equihash 144,5  -  NVIDIA GPU  (ExchangeCoin)"),
+    ("scrypt", engine::Algo::Scrypt, "Scrypt  -  GPU  (Blazecoin, Litecoin, Dogecoin)"),
 ];
 
 /// Semibold text at this size.
