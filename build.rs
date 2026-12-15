@@ -14,6 +14,7 @@ fn main() {
     build_verushash();
     build_bc3hash();
     build_excceq();
+    build_yespower();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -126,6 +127,21 @@ fn build_verushash() {
 /// libsecp256k1 it uses. Optimisation level 2 on purpose: g++ 13 at -O3 compiles bc3/mix.cpp into
 /// code that gives wrong digests (the node's own self-test vector fails), and the miner checks
 /// that vector before it mines.
+/// Havenite Yespower (yespower 1.0, N=2048 r=32, pers "Havenite/Yespower/v1"): the CPU reference
+/// in native/yespower (BSD, Percival/Peslyak). yespower-opt.c #includes yespower-platform.c, so only
+/// it, sha256.c and the wrapper are compiled.
+fn build_yespower() {
+    println!("cargo:rerun-if-changed=native/yespower");
+    let dir = "native/yespower";
+    cc::Build::new()
+        .include(dir)
+        .opt_level(2)
+        .warnings(false)
+        .flag_if_supported("-msse2")
+        .files(["yespower-opt.c", "sha256.c", "mh_yespower.c"].map(|f| format!("{dir}/{f}")))
+        .compile("mhyp");
+}
+
 fn build_bc3hash() {
     println!("cargo:rerun-if-changed=native/bc3hash");
     let dir = "native/bc3hash";

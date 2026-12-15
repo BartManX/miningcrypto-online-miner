@@ -117,6 +117,7 @@ fn same_coin_wallet(algo: Algo, w: &str) -> Option<&'static str> {
         Algo::Bc3Hash if w.starts_with("bc1") || ((w.starts_with('1') || w.starts_with('3')) && (26..=35).contains(&w.len())) => Some(BC3),
         Algo::Equihash1445 if w.starts_with("22") && w.len() == 35 => Some(EXCC),
         Algo::Scrypt if base58_34('B') => Some(BLZ),
+        Algo::Yespower if base58_34('H') => Some(HAVN),
         _ => None,
     }
 }
@@ -148,6 +149,7 @@ pub fn plan(cfg: &Config) -> Option<Dest> {
         Algo::Bc3Hash => ("bc3", BC3),
         Algo::Equihash1445 => ("excc", EXCC),
         Algo::Scrypt => ("blz", BLZ),
+        Algo::Yespower => ("havn-yespower", HAVN),
     };
     if w.is_empty() {
         return None;

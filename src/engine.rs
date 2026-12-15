@@ -41,6 +41,8 @@ pub enum Algo {
     Equihash1445,
     /// Scrypt (N=1024, r=1, p=1): Blazecoin, Litecoin, Dogecoin; graphics card
     Scrypt,
+    /// Havenite Yespower (yespower 1.0, N=2048, r=32): CPU, GPU/ASIC-resistant
+    Yespower,
 }
 
 impl Algo {
@@ -62,6 +64,7 @@ impl Algo {
             Algo::Bc3Hash => "BC3Hash",
             Algo::Equihash1445 => "Equihash 144,5",
             Algo::Scrypt => "Scrypt",
+            Algo::Yespower => "Yespower",
         }
     }
     /// GPU only (no CPU mining)
@@ -94,6 +97,7 @@ pub const COINS: &[Coin] = &[
     Coin { id: "qtc", symbol: "QTC", name: "Quantus", algo: Algo::QPow, port: 3101, us: true, mh: true },
     Coin { id: "abrs", symbol: "ABRS", name: "Aurora Borealis", algo: Algo::KawPow, port: 3161, us: true, mh: true },
     Coin { id: "havn", symbol: "HAVN", name: "Havenite", algo: Algo::KawPow, port: 3711, us: true, mh: true },
+    Coin { id: "havn-yespower", symbol: "HAVN", name: "Havenite (Yespower)", algo: Algo::Yespower, port: 3712, us: true, mh: true },
     Coin { id: "fpow", symbol: "FPOW", name: "FiloPOW", algo: Algo::KawPow, port: 3361, us: true, mh: true },
     Coin { id: "firo", symbol: "FIRO", name: "Firo", algo: Algo::FiroPow, port: 3121, us: true, mh: true },
     Coin { id: "evr", symbol: "EVR", name: "Evrmore", algo: Algo::EvrProgPow, port: 3381, us: true, mh: true },
@@ -381,6 +385,7 @@ impl Engine {
             Algo::VerusHash => crate::verusminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Bc3Hash => crate::bc3miner::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Equihash1445 => crate::exccminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::Yespower => crate::yespowerminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
         };
         // a speed line in the log once a minute
         let report = Arc::new(AtomicBool::new(false));
