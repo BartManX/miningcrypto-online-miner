@@ -1,5 +1,12 @@
-Miners Haven Miner 2.19  -  theminershaven.org
+Miners Haven Miner 2.20  -  theminershaven.org
 =============================================
+
+NEW IN 2.20
+  Ethereum Classic (ETC, Etchash) on graphics cards with 6 GB of memory or more (the ETC DAG is
+  4.7 GB). An RTX 5060 Ti does about 50 MH/s, close to the most its memory can deliver without
+  an overclock. ETC addresses start with 0x. Pick "Ethereum Classic" in the coin list, or on the
+  command line: mhminer --coin etc --wallet 0x...  The card takes about 5 seconds to build the DAG
+  when you start, and every share is checked on the processor before it is sent.
 
 NEW IN 2.19
   ExchangeCoin (EXCC, Equihash 144,5) on NVIDIA graphics cards: RTX 20 / GTX 16 series or newer

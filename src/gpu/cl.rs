@@ -1,7 +1,7 @@
 //! OpenCL host code: find GPUs, build the DAG on the card, compile each period's search kernel
 //! and run it. Works on NVIDIA and AMD through the OpenCL driver that ships with the GPU driver.
 
-use super::kernel::{dag_source, search_source, GROUP_SIZE, MAX_RESULTS};
+use super::kernel::{dag_source, ethash_source, search_source, GROUP_SIZE, MAX_RESULTS};
 use super::progpow::{Light, Variant};
 use opencl3::command_queue::CommandQueue;
 use opencl3::context::Context;
@@ -62,6 +62,10 @@ pub struct Gpu {
     dag: Vec<Buffer<[cl_uint; 4]>>,
     chunk_items: u32,
     num_items: u32,
+    /// 128-byte DAG pages (Etchash indexes the DAG by page, ProgPoW by 256-byte item)
+    pages: u32,
+    /// the loaded search kernel is Etchash's
+    ethash: bool,
     pub epoch: Option<u64>,
     search: Option<(u64, Kernel, Program)>,
     header: Buffer<cl_uint>,
@@ -93,6 +97,8 @@ impl Gpu {
             dag: vec![],
             chunk_items: 0,
             num_items: 0,
+            pages: 0,
+            ethash: false,
             epoch: None,
             search: None,
             header,
@@ -128,6 +134,7 @@ impl Gpu {
         }
         self.chunk_items = per_chunk as u32;
         self.num_items = search_items as u32;
+        self.pages = light.full_items as u32;
 
         let light_words: Vec<cl_uint> = light.cache.iter().flat_map(|w| w.iter().copied()).collect();
         let mut lbuf = unsafe { Buffer::<cl_uint>::create(&self.context, CL_MEM_READ_ONLY, light_words.len(), ptr::null_mut()).map_err(e)? };
@@ -177,6 +184,19 @@ impl Gpu {
         let program = Program::create_and_build_from_source(&self.context, &src, &opts).map_err(|l| format!("search kernel: {l}"))?;
         let kernel = Kernel::create(&program, "search").map_err(e)?;
         self.search = Some((prog_seed, kernel, program));
+        self.ethash = false;
+        Ok(())
+    }
+
+    /// Compile (once) the Etchash search kernel; `search` then hashes Etchash.
+    pub fn set_ethash(&mut self) -> Result<(), String> {
+        if self.ethash && self.search.is_some() {
+            return Ok(());
+        }
+        let program = Program::create_and_build_from_source(&self.context, &ethash_source(), &self.build_options).map_err(|l| format!("Etchash kernel: {l}"))?;
+        let kernel = Kernel::create(&program, "search").map_err(e)?;
+        self.search = Some((u64::MAX, kernel, program));
+        self.ethash = true;
         Ok(())
     }
 
@@ -195,8 +215,9 @@ impl Gpu {
             for i in 0..4 {
                 k.set_arg(&self.dag[i.min(self.dag.len() - 1)]);
             }
-            k.set_arg(&self.chunk_items).set_arg(&self.num_items).set_arg(&self.header).set_arg(&sn).set_arg(&tg).set_arg(&self.results);
-            if let Some(d) = &self.debug {
+            let items = if self.ethash { &self.pages } else { &self.num_items };
+            k.set_arg(&self.chunk_items).set_arg(items).set_arg(&self.header).set_arg(&sn).set_arg(&tg).set_arg(&self.results);
+            if let Some(d) = self.debug.as_ref().filter(|_| !self.ethash) {
                 k.set_arg(d);
             }
             k.set_global_work_size(global).set_local_work_size(GROUP_SIZE);

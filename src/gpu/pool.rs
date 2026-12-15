@@ -1,4 +1,5 @@
-//! Pool connection for the GPU coins: KawPoW-style stratum (NEOX, ABRS, FIRO) and EthProxy (ZANO).
+//! Pool connection for the GPU coins: KawPoW-style stratum (NEOX, ABRS, FIRO), EthProxy (ZANO) and
+//! NiceHash's EthereumStratum/1.0.0 (ETC).
 
 use crate::stratum::{open, parse_pool, Event, AGENT};
 use serde_json::{json, Value};
@@ -14,6 +15,29 @@ pub enum Proto {
     Stratum,
     /// eth_submitLogin / eth_getWork / eth_submitWork, work pushed as {"id":0,"result":[...]}
     EthProxy,
+    /// EthereumStratum/1.0.0 (NiceHash): extranonce from mining.subscribe, mining.set_difficulty,
+    /// mining.notify [job, seed, header, clean], mining.submit [worker, job, nonce without the extranonce]
+    EthStratum,
+}
+
+/// Share target for an EthereumStratum difficulty: 2^256 / (difficulty * 2^32), big-endian.
+pub fn eth_target(diff: f64) -> [u8; 32] {
+    use primitive_types::U256;
+    let mut out = [0u8; 32];
+    if !(diff > 0.0) || !diff.is_finite() {
+        out[0] = 0;
+        out[1..].fill(0xff);
+        return out;
+    }
+    // 2^224 / diff, with diff scaled by 2^20 so fractional difficulties keep their precision
+    let scaled = (diff * 1048576.0).round().max(1.0);
+    let t = if scaled < 1.8e19 {
+        (U256::one() << 244) / U256::from(scaled as u64)
+    } else {
+        U256::from(1u64) << 32
+    };
+    t.to_big_endian(&mut out);
+    out
 }
 
 #[derive(Clone, Debug)]
@@ -130,6 +154,13 @@ impl PoolClient {
                 self.send(json!({"id": id, "method": "mining.submit", "params": [w, job.id, n, format!("0x{}", hex::encode(job.header)), m]}))
             }
             Proto::EthProxy => self.send(json!({"id": id, "jsonrpc": "2.0", "method": "eth_submitWork", "params": [n, job.id, m]})),
+            Proto::EthStratum => {
+                // the pool already knows the extranonce: send only the rest of the nonce
+                let w = self.worker.lock().unwrap().clone();
+                let full = format!("{nonce:016x}");
+                let rest = &full[(2 * job.nonce_prefix.len()).min(16)..];
+                self.send(json!({"id": id, "method": "mining.submit", "params": [w, job.id, rest]}))
+            }
         }
     }
 
@@ -150,6 +181,10 @@ impl PoolClient {
             Proto::EthProxy => {
                 write(&mut stream, &json!({"id": 1, "jsonrpc": "2.0", "method": "eth_submitLogin", "params": [login, pass], "worker": login}).to_string())?;
                 write(&mut stream, &json!({"id": 2, "jsonrpc": "2.0", "method": "eth_getWork", "params": []}).to_string())?;
+            }
+            Proto::EthStratum => {
+                write(&mut stream, &json!({"id": 1, "method": "mining.subscribe", "params": [AGENT, "EthereumStratum/1.0.0"]}).to_string())?;
+                write(&mut stream, &json!({"id": 2, "method": "mining.authorize", "params": [login, pass]}).to_string())?;
             }
         }
         *self.out.lock().unwrap() = Some(out_tx);
@@ -200,6 +235,47 @@ impl PoolClient {
                 });
                 let method = v.get("method").and_then(|m| m.as_str()).unwrap_or("");
                 match (self.proto, method) {
+                    (Proto::EthStratum, "mining.set_difficulty") => {
+                        if let Some(d) = v["params"].get(0).and_then(|d| d.as_f64().or_else(|| d.as_str().and_then(|s| s.parse().ok()))) {
+                            target = eth_target(d);
+                        }
+                    }
+                    (Proto::EthStratum, "mining.notify") => {
+                        let p = &v["params"];
+                        let (Some(sd), Some(h)) = (p.get(1).and_then(|x| x.as_str()).and_then(hex32), p.get(2).and_then(|x| x.as_str()).and_then(hex32)) else {
+                            continue;
+                        };
+                        let job = GpuJob { id: p[0].as_str().map(String::from).unwrap_or_else(|| p[0].to_string()), header: h, seed: sd,
+                            height: 0, target, nonce_prefix: prefix.clone() };
+                        let _ = tx.send(PoolMsg::Job(job));
+                    }
+                    (Proto::EthStratum, "mining.set_extranonce") => {
+                        if let Some(en) = v["params"].get(0).and_then(|x| x.as_str()) {
+                            prefix = hex::decode(en.trim_start_matches("0x")).unwrap_or_default();
+                            prefix.truncate(3);
+                        }
+                    }
+                    (Proto::EthStratum, _) if id == 1 => {
+                        if let Some(e) = err {
+                            return Err(format!("subscribe refused: {e}"));
+                        }
+                        // result: [["mining.notify", id, "EthereumStratum/1.0.0"], extranonce]
+                        if let Some(en) = v["result"].get(1).and_then(|x| x.as_str()) {
+                            prefix = hex::decode(en.trim_start_matches("0x")).unwrap_or_default();
+                            prefix.truncate(3);
+                        }
+                    }
+                    (Proto::EthStratum, _) if id == 2 => {
+                        if let Some(e) = err {
+                            return Err(format!("login refused: {e}"));
+                        }
+                        if v.get("result") == Some(&Value::Bool(false)) {
+                            return Err("login refused (check the wallet address)".into());
+                        }
+                        connected = true;
+                        let tls = if pool.tls { " (TLS)" } else { "" };
+                        let _ = tx.send(PoolMsg::Ev(Event::Connected(format!("{pool_s}{tls}"))));
+                    }
                     (Proto::Stratum, "mining.set_target") => {
                         if let Some(t) = v["params"].get(0).and_then(|t| t.as_str()).and_then(hex32) {
                             target = t;
@@ -276,5 +352,24 @@ impl PoolClient {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eth_stratum_targets() {
+        // difficulty 1 is 2^32 hashes: target 2^224
+        let t = eth_target(1.0);
+        assert_eq!(t[3], 1);
+        assert!(t.iter().enumerate().all(|(i, b)| i == 3 || *b == 0));
+        // the pool's GPU port starts at 0.5: target 2^225
+        let t = eth_target(0.5);
+        assert_eq!(t[3], 2);
+        // matches GpuJob::difficulty
+        let job = GpuJob { id: "1".into(), header: [0; 32], seed: [0; 32], height: 0, target: eth_target(8.0), nonce_prefix: vec![] };
+        assert!((job.difficulty(false) - 8.0).abs() < 1e-6);
     }
 }

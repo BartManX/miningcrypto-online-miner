@@ -46,6 +46,13 @@ pub const PROGPOWZ: Variant = Variant {
     period: 50, cnt_cache: 12, cnt_math: 20,
 };
 
+/// Etchash (Ethereum Classic): plain ethash over the same DAG, 60000-block epochs since ECIP-1099.
+/// Only `full_init`, `full_growth`, `parents` and `epoch_length` are used; the ProgPoW fields are not.
+pub const ETCHASH: Variant = Variant {
+    kind: Kind::Kaw, epoch_length: 60000, full_init: 1 << 30, full_growth: 1 << 23, parents: 256,
+    period: 1, cnt_cache: 0, cnt_math: 0,
+};
+
 const LIGHT_INIT: u64 = 1 << 24;
 const LIGHT_GROWTH: u64 = 1 << 17;
 pub const NUM_LANES: usize = 16;
@@ -225,8 +232,14 @@ pub struct Light {
 
 impl Light {
     pub fn new(v: Variant, epoch: u64) -> Light {
+        Light::with_seed(v, epoch, epoch)
+    }
+
+    /// Sizes from `epoch`, seed from `seed_epoch`. They differ for Etchash: since ECIP-1099 an epoch
+    /// is 60000 blocks but the seed still advances every 30000, so epoch E uses seed 2E.
+    pub fn with_seed(v: Variant, epoch: u64, seed_epoch: u64) -> Light {
         let n = light_items(epoch) as usize;
-        let seed = seed_hash(epoch);
+        let seed = seed_hash(seed_epoch);
         let mut cache: Vec<[u8; 64]> = Vec::with_capacity(n);
         let mut item = keccak512(&seed);
         cache.push(item);

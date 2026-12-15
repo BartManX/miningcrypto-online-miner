@@ -317,3 +317,87 @@ void search(DAG_ARGS, uint num_items, __constant uint* header, ulong start_nonce
 pub fn dag_source() -> String {
     COMMON.to_string()
 }
+
+/// Etchash (Ethereum Classic) search kernel. Eight threads work on each hash together: every one
+/// of the 64 DAG reads is a 128-byte page, and each of the eight threads loads 16 bytes of it, so
+/// a page arrives in one coalesced memory transaction. Every thread still owns one nonce: the
+/// eight hashes of a group are processed one after the other.
+pub fn ethash_source() -> String {
+    let mut s = COMMON.to_string();
+    s.push_str(&format!("#define GROUP_SIZE {GROUP_SIZE}\n#define MAX_RESULTS {MAX_RESULTS}\n"));
+    s.push_str(
+        r#"
+#define TPH 8
+#define GROUPS (GROUP_SIZE / TPH)
+
+__kernel __attribute__((reqd_work_group_size(GROUP_SIZE, 1, 1)))
+void search(DAG_ARGS, uint num_pages, __constant uint* header, ulong start_nonce, ulong target, __global volatile uint* out) {
+    __local uint sh_s[GROUPS][16];
+    __local uint sh_x[GROUPS][8];
+    /* page index exchange, two slots used in turn: a slot is rewritten only two reads later,
+       after another barrier, so one barrier per DAG read is enough */
+    __local uint sh_i[GROUPS][2];
+    const uint lid = get_local_id(0);
+    const uint grp = lid / TPH, lane = lid % TPH;
+    const ulong nonce = start_nonce + get_global_id(0);
+
+    /* s = keccak-512(header || nonce), 40 bytes: one block, legacy keccak padding */
+    ulong st[25];
+    for (int i = 0; i < 4; i++) st[i] = (ulong)header[2 * i] | ((ulong)header[2 * i + 1] << 32);
+    st[4] = nonce;
+    st[5] = 0x01UL;
+    for (int i = 6; i < 25; i++) st[i] = 0;
+    st[8] = 0x8000000000000000UL;
+    keccak_f1600(st);
+    uint my_s[16];
+    for (int i = 0; i < 8; i++) { my_s[2 * i] = (uint)st[i]; my_s[2 * i + 1] = (uint)(st[i] >> 32); }
+    uint my_c[8];
+
+    for (uint h = 0; h < TPH; h++) {
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (lane == h) for (int k = 0; k < 16; k++) sh_s[grp][k] = my_s[k];
+        barrier(CLK_LOCAL_MEM_FENCE);
+        /* the 32-word mix is s twice; this thread holds words 4*lane .. 4*lane+3 */
+        const uint q = (lane & 3) * 4;
+        uint4 mix = (uint4)(sh_s[grp][q], sh_s[grp][q + 1], sh_s[grp][q + 2], sh_s[grp][q + 3]);
+        const uint s0 = sh_s[grp][0];
+        for (uint a = 0; a < 64; a += 4) {
+#pragma unroll
+            for (uint i = 0; i < 4; i++) {
+                /* mix word (a + i) % 32 lives in thread ((a / 4) % 8), component i */
+                if (lane == ((a >> 2) & 7)) {
+                    uint m = i == 0 ? mix.x : i == 1 ? mix.y : i == 2 ? mix.z : mix.w;
+                    sh_i[grp][i & 1] = fnv1((a + i) ^ s0, m);
+                }
+                barrier(CLK_LOCAL_MEM_FENCE);
+                const uint p = sh_i[grp][i & 1] % num_pages;
+                uint li;
+                __global uint4* d = dag_ptr(dag0, dag1, dag2, dag3, chunk_items, p >> 1, &li);
+                mix = fnv1(mix, d[li * 16 + (p & 1) * 8 + lane]);
+            }
+        }
+        sh_x[grp][lane] = fnv1(fnv1(fnv1(mix.x, mix.y), mix.z), mix.w);
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (lane == h) for (int k = 0; k < 8; k++) my_c[k] = sh_x[grp][k];
+    }
+
+    /* result = keccak-256(s || compressed mix), 96 bytes: one block */
+    for (int i = 0; i < 8; i++) st[i] = (ulong)my_s[2 * i] | ((ulong)my_s[2 * i + 1] << 32);
+    for (int i = 0; i < 4; i++) st[8 + i] = (ulong)my_c[2 * i] | ((ulong)my_c[2 * i + 1] << 32);
+    st[12] = 0x01UL;
+    for (int i = 13; i < 25; i++) st[i] = 0;
+    st[16] = 0x8000000000000000UL;
+    keccak_f1600(st);
+    const ulong h64 = ((ulong)bswap32((uint)st[0]) << 32) | (ulong)bswap32((uint)(st[0] >> 32));
+    if (h64 <= target) {
+        uint slot = atomic_inc(&out[0]);
+        if (slot < MAX_RESULTS) {
+            out[1 + 2 * slot] = (uint)nonce;
+            out[2 + 2 * slot] = (uint)(nonce >> 32);
+        }
+    }
+}
+"#,
+    );
+    s
+}
