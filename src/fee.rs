@@ -150,6 +150,8 @@ pub fn plan(cfg: &Config) -> Option<Dest> {
         Algo::Equihash1445 => ("excc", EXCC),
         Algo::Etchash => ("etc", ETC),
         Algo::MercaHash => ("mca", MCA),
+        // no developer wallet for Havenite yet: no fee on other Yespower pools
+        Algo::Yespower => ("havn-yespower", ""),
     };
     if w.is_empty() {
         return None;

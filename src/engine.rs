@@ -43,6 +43,8 @@ pub enum Algo {
     Etchash,
     /// Mercatura (MCA): MercaHash V2 (16 MiB scratchpad per hash), graphics cards and CPU
     MercaHash,
+    /// Havenite (HAVN), CPU side: Yespower 1.0 (N=2048, r=32, "Havenite/Yespower/v1") over Bitcoin-style stratum
+    Yespower,
 }
 
 impl Algo {
@@ -65,6 +67,7 @@ impl Algo {
             Algo::Equihash1445 => "Equihash 144,5",
             Algo::Etchash => "Etchash",
             Algo::MercaHash => "MercaHash V2",
+            Algo::Yespower => "Yespower",
         }
     }
     /// GPU only (no CPU mining)
@@ -111,6 +114,9 @@ pub const COINS: &[Coin] = &[
     Coin { id: "excc", symbol: "EXCC", name: "ExchangeCoin", algo: Algo::Equihash1445, port: 3631, us: true, mh: true },
     Coin { id: "etc", symbol: "ETC", name: "Ethereum Classic", algo: Algo::Etchash, port: 3691, us: true, mh: true },
     Coin { id: "mca", symbol: "MCA", name: "Mercatura", algo: Algo::MercaHash, port: 3711, us: true, mh: true },
+    // Havenite mines with two algorithms: KawPoW on graphics cards, Yespower on processors
+    Coin { id: "havn", symbol: "HAVN", name: "Havenite (KawPoW)", algo: Algo::KawPow, port: 3731, us: true, mh: true },
+    Coin { id: "havn-yespower", symbol: "HAVN", name: "Havenite (Yespower)", algo: Algo::Yespower, port: 3751, us: true, mh: true },
 ];
 
 pub fn coin(id: &str) -> Option<&'static Coin> {
@@ -396,6 +402,7 @@ impl Engine {
             Algo::VerusHash => crate::verusminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Bc3Hash => crate::bc3miner::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::MercaHash => crate::mcaminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::Yespower => crate::yespowerminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Equihash1445 => crate::exccminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
         };
         // a speed line in the log once a minute
@@ -492,7 +499,8 @@ mod port_tests {
     #[test]
     fn ports_match_the_pools() {
         let want = [("qrl", 3181), ("qtc", 3101), ("abrs", 3161), ("fpow", 3361), ("vrsc", 3531), ("firo", 3121), ("zano", 3061), ("prl", 3001),
-            ("erg", 3141), ("xbtc", 3441), ("north", 3321), ("bc3", 3611), ("excc", 3631), ("etc", 3691), ("mca", 3711)];
+            ("erg", 3141), ("xbtc", 3441), ("north", 3321), ("bc3", 3611), ("excc", 3631), ("etc", 3691), ("mca", 3711),
+            ("havn", 3731), ("havn-yespower", 3751)];
         for (id, port) in want {
             assert_eq!(coin(id).unwrap().port, port, "{id}");
         }

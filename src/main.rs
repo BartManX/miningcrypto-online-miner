@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[derive(Parser, Debug)]
 #[command(name = "mhminer", version, about = "Miners Haven Miner - RandomX CPU miner for theminershaven.org")]
 struct Args {
-    /// Coin to mine: qrl, qtc, abrs, fpow, firo, zano, prl, erg, xbtc, north, vrsc, bc3, excc, etc or mca. Picks the Miners Haven pool and port for you.
+    /// Coin to mine: qrl, qtc, abrs, fpow, firo, zano, prl, erg, xbtc, north, vrsc, bc3, excc, etc, mca, havn (KawPoW, graphics cards) or havn-yespower (Yespower, processor). Picks the Miners Haven pool and port for you.
     /// With --pool, any coin of the same algorithm works (e.g. qrl for Monero, abrs for Ravencoin);
     /// dgb-skein and dgb-qubit work with --pool only.
     #[arg(long, default_value = "qrl")]
@@ -82,7 +82,7 @@ struct Args {
     #[arg(long)]
     bench: Option<u64>,
 
-    /// Check that this machine computes RandomX hashes correctly, then exit
+    /// Check that this machine computes RandomX, RandomNorth, BC3Hash and Yespower hashes correctly, then exit
     #[arg(long)]
     selftest: bool,
 
@@ -120,11 +120,12 @@ fn main() {
         let mut res = rxminer::selftest();
         res.extend(mhminer::northminer::selftest());
         res.extend(mhminer::bc3::selftest());
+        res.extend(mhminer::yespowerminer::selftest());
         for (input, pass) in &res {
             println!(" selftest {:<28} {}", format!("\"{input}\""), if *pass { "OK" } else { "FAILED" });
         }
         let ok = res.iter().all(|r| r.1);
-        println!("{}", if ok { " RandomX, RandomNorth and BC3Hash are computing correct hashes on this machine." } else { " self-test FAILED." });
+        println!("{}", if ok { " RandomX, RandomNorth, BC3Hash and Yespower are computing correct hashes on this machine." } else { " self-test FAILED." });
         std::process::exit(if ok { 0 } else { 1 });
     }
 
@@ -165,6 +166,10 @@ fn main() {
                 let g = mhminer::mcaminer::bench_gpu(&args.gpus, secs, log.clone());
                 let rate = if args.threads == Some(0) { 0.0 } else { mhminer::mcaminer::bench(threads.max(1), secs, log) };
                 println!(" benchmark MercaHash V2: CPU {} with {} threads, GPU {}", hr(rate), threads.max(1), hr(g));
+            }
+            engine::Algo::Yespower => {
+                let rate = mhminer::yespowerminer::bench(threads, secs, log);
+                println!(" benchmark Yespower (Havenite): {} with {threads} threads", hr(rate));
             }
             engine::Algo::Equihash1445 => {
                 engine::SOLUTIONS.store(true, std::sync::atomic::Ordering::Relaxed);

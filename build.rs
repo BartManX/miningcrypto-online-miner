@@ -14,6 +14,7 @@ fn main() {
     build_verushash();
     build_bc3hash();
     build_excceq();
+    build_yespower();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -155,4 +156,18 @@ fn build_excceq() {
         b.define(f, Some(format!("mhexcc_{f}").as_str()));
     }
     b.files(["native/excceq/excc_host.cpp", "native/excceq/blake/blake2b.cpp"]).compile("mhexcceq");
+}
+
+/// Havenite (HAVN) on the CPU: yespower 1.0 (Openwall, BSD-2), the same copy the Havenite node uses
+/// (native/yespower), with a small wrapper holding Havenite's parameters.
+fn build_yespower() {
+    println!("cargo:rerun-if-changed=native/yespower");
+    cc::Build::new()
+        .files(["yespower-opt.c", "sha256.c", "mh_yespower.c"].map(|f| format!("native/yespower/{f}")))
+        .include("native/yespower")
+        .opt_level(3)
+        .flag_if_supported("-msse2")
+        .flag_if_supported("-fomit-frame-pointer")
+        .warnings(false)
+        .compile("mhyespower");
 }

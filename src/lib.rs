@@ -29,3 +29,5 @@ pub mod bc3miner;
 pub mod exccminer;
 pub mod verus;
 pub mod verusminer;
+pub mod yespower;
+pub mod yespowerminer;
