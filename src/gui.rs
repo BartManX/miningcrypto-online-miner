@@ -12,20 +12,26 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-// theminershaven.org palette
-const BG: Color32 = Color32::from_rgb(0x05, 0x09, 0x13);
-const SURFACE: Color32 = Color32::from_rgb(0x0b, 0x12, 0x22);
-const RAISED: Color32 = Color32::from_rgb(0x10, 0x1a, 0x30);
-const BORDER: Color32 = Color32::from_rgb(0x17, 0x23, 0x3d);
-const TEXT: Color32 = Color32::from_rgb(0xf4, 0xf4, 0xf5);
-const MUTED: Color32 = Color32::from_rgb(0x6f, 0x7f, 0x9a);
-const ACCENT: Color32 = Color32::from_rgb(0x2d, 0xd4, 0xbf);
-const ACCENT_FILL: Color32 = Color32::from_rgb(0x0f, 0x76, 0x6e);
-const GREEN: Color32 = Color32::from_rgb(0x22, 0xc5, 0x5e);
-const RED: Color32 = Color32::from_rgb(0xef, 0x44, 0x44);
+// theminershaven.org palette (css/theme-neo.css)
+const BG: Color32 = Color32::from_rgb(0x02, 0x04, 0x0a);
+const SURFACE: Color32 = Color32::from_rgb(0x08, 0x0e, 0x1e);
+const RAISED: Color32 = Color32::from_rgb(0x0d, 0x16, 0x30);
+/// the site's "edge": rgba(140, 170, 255, .16), premultiplied
+const BORDER: Color32 = Color32::from_rgba_premultiplied(22, 27, 41, 41);
+const EDGE_2: Color32 = Color32::from_rgba_premultiplied(39, 48, 71, 71);
+const TEXT: Color32 = Color32::from_rgb(0xec, 0xf3, 0xff);
+const SOFT: Color32 = Color32::from_rgb(0xa9, 0xb8, 0xd8);
+const MUTED: Color32 = Color32::from_rgb(0x72, 0x83, 0xa8);
+const ACCENT: Color32 = Color32::from_rgb(0x3f, 0xe0, 0xff);
+const ACCENT_FILL: Color32 = Color32::from_rgb(0x1a, 0x6c, 0xf0);
+const FILL_2: Color32 = Color32::from_rgb(0x2b, 0x83, 0xff);
+const VIOLET: Color32 = Color32::from_rgb(0xa4, 0x8b, 0xff);
+const GREEN: Color32 = Color32::from_rgb(0x34, 0xd3, 0x99);
+const RED: Color32 = Color32::from_rgb(0xfb, 0x71, 0x85);
+const STOP_FILL: Color32 = Color32::from_rgb(0xbe, 0x12, 0x3c);
 const WARN: Color32 = Color32::from_rgb(0xf5, 0x9e, 0x0b);
-const INPUT: Color32 = Color32::from_rgb(0x07, 0x0d, 0x1a);
-const SOFT: Color32 = Color32::from_rgb(0xb8, 0xc2, 0xd6);
+const INPUT: Color32 = Color32::from_rgb(0x05, 0x09, 0x16);
+const PLACEHOLDER: Color32 = Color32::from_rgb(0x4a, 0x58, 0x78);
 
 /// Algorithms offered for other pools: (settings id, algorithm, label)
 const ALGOS: [(&str, engine::Algo, &str); 17] = [
@@ -48,9 +54,14 @@ const ALGOS: [(&str, engine::Algo, &str); 17] = [
     ("mercahash", engine::Algo::MercaHash, "MercaHash V2  -  GPU + CPU  (Mercatura)"),
 ];
 
-/// Semibold text at this size.
+/// Outfit Medium: labels, buttons, emphasis.
 fn sb(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("sb".into()))
+    FontId::new(size, FontFamily::Name("md".into()))
+}
+
+/// Oxanium SemiBold: the brand, headings and figures (the website's display face).
+fn disp(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("disp".into()))
 }
 
 const SITE: &str = "https://theminershaven.org";
@@ -213,6 +224,27 @@ struct App {
     pings: Arc<Mutex<Option<(String, Option<u32>, Option<u32>)>>>,
     ping_coin: String,
     error: Option<String>,
+    /// the Miners Haven logo and the coin icons from theminershaven.org
+    logo: egui::TextureHandle,
+    icons: std::collections::HashMap<&'static str, egui::TextureHandle>,
+}
+
+/// Coin icons, 64x64 RGBA, from the website's img/coins.
+const COIN_ICONS: [(&str, &[u8]); 17] = [
+    ("qrl", include_bytes!("../assets/coins/qrl.rgba")), ("qtc", include_bytes!("../assets/coins/qtc.rgba")),
+    ("abrs", include_bytes!("../assets/coins/abrs.rgba")), ("fpow", include_bytes!("../assets/coins/fpow.rgba")),
+    ("firo", include_bytes!("../assets/coins/firo.rgba")), ("evr", include_bytes!("../assets/coins/evr.rgba")),
+    ("zano", include_bytes!("../assets/coins/zano.rgba")), ("prl", include_bytes!("../assets/coins/prl.rgba")),
+    ("dgb", include_bytes!("../assets/coins/dgb.rgba")), ("erg", include_bytes!("../assets/coins/erg.rgba")),
+    ("xbtc", include_bytes!("../assets/coins/xbtc.rgba")), ("north", include_bytes!("../assets/coins/north.rgba")),
+    ("vrsc", include_bytes!("../assets/coins/vrsc.rgba")), ("bc3", include_bytes!("../assets/coins/bc3.rgba")),
+    ("excc", include_bytes!("../assets/coins/excc.rgba")), ("etc", include_bytes!("../assets/coins/etc.rgba")),
+    ("mca", include_bytes!("../assets/coins/mca.rgba")),
+];
+
+/// The icon for a coin id (both DigiByte algorithms share one).
+fn icon_key(id: &str) -> &str {
+    if id.starts_with("dgb") { "dgb" } else { id }
 }
 
 impl App {
@@ -220,6 +252,10 @@ impl App {
         style(&cc.egui_ctx);
         let logs = Arc::new(Mutex::new(VecDeque::new()));
         let hp = hugepages::setup();
+        let tex = |name: &str, rgba: &[u8], size: usize| cc.egui_ctx.load_texture(name,
+            egui::ColorImage::from_rgba_unmultiplied([size, size], rgba), egui::TextureOptions::LINEAR);
+        let logo = tex("logo", include_bytes!("../assets/logo-96.rgba"), 96);
+        let icons = COIN_ICONS.iter().map(|(id, b)| (*id, tex(id, b, 64))).collect();
         let mut app = App {
             s: Settings::load(),
             engine: None,
@@ -233,6 +269,8 @@ impl App {
             pings: Arc::new(Mutex::new(None)),
             ping_coin: String::new(),
             error: None,
+            logo,
+            icons,
         };
         app.s.threads = app.s.threads.clamp(1, app.cores);
         app.log(&format!("Miners Haven Miner {} ready - {} CPU threads", env!("CARGO_PKG_VERSION"), app.cores));
@@ -409,18 +447,22 @@ fn wallet_warning(coin: &str, w: &str) -> Option<String> {
 }
 
 fn style(ctx: &egui::Context) {
-    // Inter: regular for text, semibold (family "sb") for headings and figures
+    // the website's typefaces: Outfit for text (family "md" = Medium), Oxanium for the brand and figures ("disp")
     let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert("inter".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-Regular.otf"))));
-    fonts.font_data.insert("inter-sb".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-SemiBold.otf"))));
-    fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "inter".into());
-    let mut semibold = vec!["inter-sb".to_string()];
-    semibold.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
-    fonts.families.insert(FontFamily::Name("sb".into()), semibold);
+    fonts.font_data.insert("outfit".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/Outfit-Regular.ttf"))));
+    fonts.font_data.insert("outfit-md".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/Outfit-Medium.ttf"))));
+    fonts.font_data.insert("oxanium".into(), Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/Oxanium-SemiBold.ttf"))));
+    fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "outfit".into());
+    let fallback = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    for (family, face) in [("md", "outfit-md"), ("disp", "oxanium")] {
+        let mut v = vec![face.to_string()];
+        v.extend(fallback.clone());
+        fonts.families.insert(FontFamily::Name(family.into()), v);
+    }
     ctx.set_fonts(fonts);
 
     let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
+    v.panel_fill = Color32::TRANSPARENT;
     v.window_fill = RAISED;
     v.window_stroke = Stroke::new(1.0, BORDER);
     v.window_corner_radius = CornerRadius::same(10);
@@ -438,49 +480,49 @@ fn style(ctx: &egui::Context) {
     v.widgets.inactive.weak_bg_fill = RAISED;
     v.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
     v.widgets.inactive.corner_radius = r;
-    v.widgets.hovered.bg_fill = Color32::from_rgb(0x16, 0x24, 0x40);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x16, 0x24, 0x40);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT_FILL);
+    v.widgets.hovered.bg_fill = Color32::from_rgb(0x14, 0x20, 0x3f);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x14, 0x20, 0x3f);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, EDGE_2);
     v.widgets.hovered.corner_radius = r;
     v.widgets.active.bg_fill = ACCENT_FILL;
     v.widgets.active.weak_bg_fill = ACCENT_FILL;
     v.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
     v.widgets.active.corner_radius = r;
     v.widgets.open.weak_bg_fill = RAISED;
-    v.widgets.open.bg_stroke = Stroke::new(1.0, ACCENT_FILL);
+    v.widgets.open.bg_stroke = Stroke::new(1.0, ACCENT);
     v.widgets.open.corner_radius = r;
     ctx.set_theme(egui::Theme::Dark);
     ctx.set_visuals_of(egui::Theme::Dark, v);
     ctx.all_styles_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        s.spacing.item_spacing = egui::vec2(8.0, 7.0);
         s.spacing.button_padding = egui::vec2(12.0, 7.0);
         s.spacing.interact_size.y = 32.0;
         s.spacing.icon_width = 18.0;
         s.spacing.combo_height = 320.0;
-        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(13.5));
-        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(13.5));
-        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(11.5));
+        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(14.0));
+        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(14.0));
+        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.0));
         s.text_styles.insert(egui::TextStyle::Monospace, FontId::monospace(12.5));
     });
 }
 
-/// Small caps label above a group of controls.
+/// Label above a group of controls (sentence case, like the website's form labels).
 fn section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(8.0);
-    ui.label(RichText::new(title.to_uppercase()).font(sb(10.5)).color(MUTED).extra_letter_spacing(0.7));
-    ui.add_space(-3.0);
+    ui.add_space(7.0);
+    ui.label(RichText::new(title).font(sb(13.0)).color(SOFT));
+    ui.add_space(-2.0);
 }
 
 /// Small grey help text under a control.
 fn hint(ui: &mut egui::Ui, text: &str) {
     ui.add_space(-3.0);
-    ui.label(RichText::new(text).size(11.5).color(MUTED));
+    ui.label(RichText::new(text).size(12.0).color(MUTED));
 }
 
 /// A full-width one-line text box.
 fn input(ui: &mut egui::Ui, text: &mut String, placeholder: &str) -> egui::Response {
     ui.add(egui::TextEdit::singleline(text).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8))
-        .hint_text(RichText::new(placeholder).color(Color32::from_rgb(0x45, 0x53, 0x6c))))
+        .hint_text(RichText::new(placeholder).color(PLACEHOLDER)))
 }
 
 /// A row of equal-width choices, one selected. Labels may have a second line.
@@ -493,11 +535,18 @@ fn segmented<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, items: &[(T
                 ui.spacing_mut().item_spacing.x = gap;
                 for (id, label, enabled) in items {
                     let sel = value == id;
-                    let text = RichText::new(label).font(if sel { sb(13.0) } else { FontId::proportional(13.0) })
+                    let text = RichText::new(label).font(if sel { sb(13.5) } else { FontId::proportional(13.5) })
                         .color(if sel { Color32::WHITE } else { SOFT });
                     let b = egui::Button::new(text).fill(if sel { ACCENT_FILL } else { Color32::TRANSPARENT })
                         .stroke(Stroke::NONE).corner_radius(CornerRadius::same(7)).min_size(egui::vec2(w, height));
-                    if ui.add_enabled(*enabled, b).clicked() {
+                    let r = ui.add_enabled(*enabled, b);
+                    if sel {
+                        // the website's selected-tab glow: a light top edge on the blue
+                        let rr = r.rect.shrink2(egui::vec2(6.0, 0.0));
+                        ui.painter().line_segment([egui::pos2(rr.left(), r.rect.top() + 0.5), egui::pos2(rr.right(), r.rect.top() + 0.5)],
+                            Stroke::new(1.0, Color32::from_rgba_premultiplied(70, 90, 110, 110)));
+                    }
+                    if r.clicked() {
                         *value = id.clone();
                     }
                 }
@@ -505,26 +554,120 @@ fn segmented<T: PartialEq + Clone>(ui: &mut egui::Ui, value: &mut T, items: &[(T
         });
 }
 
+/// The glass behind a card: the website's smoked panel with light coming over the top edge.
+fn glass_shape(rect: egui::Rect, radius: u8, strong: bool) -> egui::Shape {
+    let cr = CornerRadius::same(radius);
+    let top = CornerRadius { nw: radius, ne: radius, sw: 0, se: 0 };
+    let band = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + (rect.height() * 0.5).min(110.0)));
+    let rr = radius as f32;
+    // gloss: white light fading out downwards (a gradient, so it has no hard lower edge)
+    let g = if strong { 12.0 } else { 7.0 };
+    let mut m = egui::Mesh::default();
+    let inset = rr * 0.3;
+    let gl = |k: f32| Color32::from_rgba_premultiplied((g * 0.7 * k) as u8, (g * 0.75 * k) as u8, (g * 0.9 * k) as u8, (g * k) as u8);
+    m.colored_vertex(egui::pos2(band.left() + inset, band.top() + rr * 0.6), gl(1.0));
+    m.colored_vertex(egui::pos2(band.right() - inset, band.top() + rr * 0.6), gl(1.0));
+    m.colored_vertex(egui::pos2(band.left() + 1.0, band.bottom()), gl(0.0));
+    m.colored_vertex(egui::pos2(band.right() - 1.0, band.bottom()), gl(0.0));
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(1, 3, 2);
+    egui::Shape::Vec(vec![
+        egui::Shape::rect_filled(rect, cr, if strong { Color32::from_rgb(0x09, 0x10, 0x23) } else { Color32::from_rgb(0x06, 0x0b, 0x19) }),
+        egui::Shape::rect_filled(egui::Rect::from_min_max(band.min, egui::pos2(band.max.x, band.min.y + rr * 0.6)), top, gl(1.0)),
+        egui::Shape::Mesh(Arc::new(m)),
+        egui::Shape::rect_stroke(rect, cr, Stroke::new(1.0, if strong { EDGE_2 } else { BORDER }), egui::StrokeKind::Inside),
+        egui::Shape::line_segment([egui::pos2(rect.left() + rr, rect.top() + 1.0), egui::pos2(rect.right() - rr, rect.top() + 1.0)],
+            Stroke::new(1.0, Color32::from_rgba_premultiplied(30, 32, 36, 40))),
+    ])
+}
+
+/// A glass card around `add`.
+fn glass<R>(ui: &mut egui::Ui, margin: Margin, strong: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let slot = ui.painter().add(egui::Shape::Noop);
+    let r = egui::Frame::new().inner_margin(margin).show(ui, add);
+    ui.painter().set(slot, glass_shape(r.response.rect, 14, strong));
+    r
+}
+
+/// A small figure: label above, value in the display face, one line that never wraps.
 fn card(ui: &mut egui::Ui, label: &str, value: String, color: Color32) {
-    egui::Frame::new()
-        .fill(SURFACE)
-        .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(16, 12))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.label(RichText::new(label.to_uppercase()).font(sb(10.5)).color(MUTED).extra_letter_spacing(0.7));
-            // one line that never wraps: shrink the font when the value is wider than the card, so the
-            // cards don't jump between one and two lines as the numbers change
-            let w = ui.available_width().max(20.0);
-            let mut size = 23.0;
-            let wide = |sz: f32| ui.painter().layout_no_wrap(value.clone(), sb(sz), color).size().x;
-            while size > 12.0 && wide(size) > w {
-                size -= 1.0;
+    glass(ui, Margin::symmetric(16, 11), false, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.label(RichText::new(label).size(12.5).color(MUTED));
+        // shrink the font when the value is wider than the card, so cards never jump between one and two lines
+        let w = ui.available_width().max(20.0);
+        let mut size = 21.0;
+        let wide = |sz: f32| ui.painter().layout_no_wrap(value.clone(), disp(sz), color).size().x;
+        while size > 12.0 && wide(size) > w {
+            size -= 1.0;
+        }
+        ui.add(egui::Label::new(RichText::new(value).font(disp(size)).color(color)).wrap_mode(egui::TextWrapMode::Truncate));
+    });
+}
+
+/// A soft radial glow (ellipse), as a mesh fading from `color` at the centre to nothing at the edge.
+fn glow(p: &egui::Painter, center: egui::Pos2, radius: egui::Vec2, color: Color32) {
+    let mut m = egui::Mesh::default();
+    let n = 64;
+    let rings = [(0.0f32, 1.0f32), (0.35, 0.72), (0.65, 0.32), (1.0, 0.0)];
+    let fade = |k: f32| Color32::from_rgba_premultiplied((color.r() as f32 * k) as u8, (color.g() as f32 * k) as u8, (color.b() as f32 * k) as u8, (color.a() as f32 * k) as u8);
+    for (ri, (r, k)) in rings.iter().enumerate() {
+        for i in 0..n {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            m.colored_vertex(center + egui::vec2(a.cos() * radius.x * r, a.sin() * radius.y * r), fade(*k));
+        }
+        if ri > 0 {
+            let (b0, b1) = (((ri - 1) * n) as u32, (ri * n) as u32);
+            for i in 0..n as u32 {
+                let j = (i + 1) % n as u32;
+                m.add_triangle(b0 + i, b1 + i, b1 + j);
+                m.add_triangle(b0 + i, b1 + j, b0 + j);
             }
-            ui.add(egui::Label::new(RichText::new(value).font(sb(size)).color(color)).wrap_mode(egui::TextWrapMode::Truncate));
-        });
+        }
+    }
+    p.add(m);
+}
+
+/// The website's backdrop: black glass, cyan and violet light over the top edge, and a faint grid that
+/// fades out away from the top.
+fn backdrop(ctx: &egui::Context) {
+    let rect = ctx.content_rect();
+    let p = ctx.layer_painter(egui::LayerId::background());
+    p.rect_filled(rect, 0.0, BG);
+    glow(&p, egui::pos2(rect.left() + rect.width() * 0.18, rect.top() - 40.0), egui::vec2(620.0, 330.0), Color32::from_rgba_premultiplied(9, 32, 37, 40));
+    glow(&p, egui::pos2(rect.left() + rect.width() * 0.88, rect.top() - 50.0), egui::vec2(580.0, 330.0), Color32::from_rgba_premultiplied(20, 15, 42, 44));
+    glow(&p, egui::pos2(rect.center().x, rect.bottom() + 120.0), egui::vec2(820.0, 420.0), Color32::from_rgba_premultiplied(3, 9, 18, 18));
+    let step = 56.0;
+    let fade = |pos: egui::Pos2| {
+        let dx = (pos.x - rect.center().x) / 1100.0;
+        let dy = (pos.y - rect.top()) / 560.0;
+        (1.0 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0)
+    };
+    let line = |a: egui::Pos2, b: egui::Pos2| {
+        let k = fade(a.lerp(b, 0.5)) * 0.11;
+        if k > 0.004 {
+            let c = Color32::from_rgba_premultiplied((120.0 * k) as u8, (160.0 * k) as u8, (255.0 * k) as u8, (255.0 * k) as u8);
+            p.line_segment([a, b], Stroke::new(1.0, c));
+        }
+    };
+    let mut y = rect.top();
+    while y < rect.bottom() {
+        let mut x = rect.left();
+        while x < rect.right() {
+            line(egui::pos2(x, y), egui::pos2(x + step, y));
+            line(egui::pos2(x, y), egui::pos2(x, y + step));
+            x += step;
+        }
+        y += step;
+    }
+}
+
+/// A line that runs through the website's beam colours, cyan to blue to violet.
+fn beam(t: f32) -> Color32 {
+    let (a, b, k) = if t < 0.55 { (ACCENT, Color32::from_rgb(0x5b, 0x8c, 0xff), t / 0.55) } else { (Color32::from_rgb(0x5b, 0x8c, 0xff), VIOLET, (t - 0.55) / 0.45) };
+    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * k) as u8;
+    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }
 
 fn usd(v: f64) -> String {
@@ -553,15 +696,17 @@ impl eframe::App for App {
         let running = self.running();
 
         // ---------- header ----------
-        egui::Panel::top("header")
-            .frame(egui::Frame::new().fill(SURFACE).inner_margin(Margin::symmetric(20, 13)))
+        backdrop(&ctx);
+        let header = egui::Panel::top("header")
+            .frame(egui::Frame::new().fill(Color32::from_rgba_premultiplied(2, 4, 10, 184)).inner_margin(Margin::symmetric(20, 12)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 7.0;
-                    ui.label(RichText::new("MINERS HAVEN").font(sb(18.0)).color(TEXT).extra_letter_spacing(0.6));
-                    ui.label(RichText::new("MINER").font(sb(18.0)).color(ACCENT).extra_letter_spacing(0.6));
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(11.5).color(MUTED));
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.add(egui::Image::new((self.logo.id(), egui::vec2(30.0, 30.0))));
+                    ui.label(RichText::new("MINERS HAVEN").font(disp(19.0)).color(TEXT).extra_letter_spacing(1.9));
+                    ui.label(RichText::new("Miner").font(sb(16.0)).color(ACCENT));
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(12.0).color(MUTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (txt, col) = match &self.engine {
                             None if self.switcher.is_some() => {
@@ -576,13 +721,16 @@ impl eframe::App for App {
                                 (capitalize(&st), col)
                             }
                         };
-                        egui::Frame::new().fill(INPUT).stroke(Stroke::new(1.0, BORDER)).corner_radius(CornerRadius::same(20))
-                            .inner_margin(Margin::symmetric(12, 5))
+                        egui::Frame::new().fill(Color32::from_rgba_premultiplied(5, 9, 22, 200)).stroke(Stroke::new(1.0, EDGE_2)).corner_radius(CornerRadius::same(20))
+                            .inner_margin(Margin::symmetric(13, 6))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                                    if col != MUTED {
+                                        ui.painter().circle_filled(r.center(), 7.0, col.gamma_multiply(0.18));
+                                    }
                                     ui.painter().circle_filled(r.center(), 4.0, col);
-                                    ui.label(RichText::new(txt).font(sb(12.5)).color(col));
+                                    ui.label(RichText::new(txt).font(sb(13.0)).color(col));
                                 });
                             });
                         if hugepages::is_admin() {
@@ -593,20 +741,70 @@ impl eframe::App for App {
                 });
             });
 
+        {
+            // the website's light seam under the top bar
+            let r = header.response.rect;
+            let mut m = egui::Mesh::default();
+            let n = 40;
+            for i in 0..=n {
+                let t = i as f32 / n as f32;
+                let edge = (1.0 - ((t - 0.45).abs() / 0.5)).clamp(0.0, 1.0);
+                let c = beam(t).gamma_multiply(0.75 * edge);
+                let x = r.left() + r.width() * t;
+                m.colored_vertex(egui::pos2(x, r.bottom() - 0.5), c);
+                m.colored_vertex(egui::pos2(x, r.bottom() + 0.5), c);
+                if i > 0 {
+                    let k = (2 * i) as u32;
+                    m.add_triangle(k - 2, k - 1, k);
+                    m.add_triangle(k - 1, k + 1, k);
+                }
+            }
+            ui.painter().add(m);
+        }
+
         // ---------- settings ----------
         egui::Panel::left("settings")
-            .exact_size(348.0)
+            .exact_size(368.0)
             .resizable(false)
-            .frame(egui::Frame::new().fill(SURFACE).inner_margin(Margin { left: 20, right: 12, top: 4, bottom: 14 }))
+            .frame(egui::Frame::new().fill(Color32::from_rgba_premultiplied(4, 7, 15, 200))
+                .stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin { left: 22, right: 12, top: 6, bottom: 16 }))
             .show(ui, |ui| {
                 // the start button stays pinned to the bottom; the settings scroll above it
                 egui::Panel::bottom("start").frame(egui::Frame::new().inner_margin(Margin { left: 0, right: 8, top: 10, bottom: 0 })).show(ui, |ui| {
-                    let (label, fill, ink) = if running { ("STOP MINING", RED, Color32::WHITE) } else { ("START MINING", ACCENT, BG) };
-                    let btn = egui::Button::new(RichText::new(label).font(sb(14.5)).color(ink).extra_letter_spacing(0.8))
-                        .fill(fill)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(10));
-                    if ui.add_sized(egui::vec2(ui.available_width(), 46.0), btn).clicked() {
+                    let (label, fill, fill2, glow_c) = if running {
+                        ("Stop mining", STOP_FILL, Color32::from_rgb(0xe1, 0x1d, 0x48), Color32::from_rgba_premultiplied(40, 4, 14, 40))
+                    } else {
+                        ("Start mining", ACCENT_FILL, FILL_2, Color32::from_rgba_premultiplied(8, 28, 52, 52))
+                    };
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 50.0), egui::Sense::click());
+                    let hover = resp.hovered();
+                    let p = ui.painter();
+                    // the website's button: blue gradient, light top edge, soft glow under it
+                    for i in 1..=4 {
+                        let g = rect.expand(i as f32 * 2.5).translate(egui::vec2(0.0, 3.0));
+                        p.rect_filled(g, CornerRadius::same(12 + i * 2), glow_c.gamma_multiply(if hover { 0.6 } else { 0.4 } / i as f32));
+                    }
+                    let rr = 11.0;
+                    let k = if hover { 1.12 } else { 1.0 };
+                    let (c1, c2) = (fill.gamma_multiply(k), fill2.gamma_multiply(k));
+                    // rounded ends in the end colours, the gradient in between
+                    p.rect_filled(egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + 2.0 * rr, rect.bottom())),
+                        CornerRadius { nw: 11, sw: 11, ne: 0, se: 0 }, c1);
+                    p.rect_filled(egui::Rect::from_min_max(egui::pos2(rect.right() - 2.0 * rr, rect.top()), rect.max),
+                        CornerRadius { nw: 0, sw: 0, ne: 11, se: 11 }, c2);
+                    let mut m = egui::Mesh::default();
+                    let (x0, x1) = (rect.left() + rr, rect.right() - rr);
+                    m.colored_vertex(egui::pos2(x0, rect.top()), c1);
+                    m.colored_vertex(egui::pos2(x0, rect.bottom()), c1);
+                    m.colored_vertex(egui::pos2(x1, rect.top()), c2);
+                    m.colored_vertex(egui::pos2(x1, rect.bottom()), c2);
+                    m.add_triangle(0, 1, 2);
+                    m.add_triangle(1, 3, 2);
+                    p.add(m);
+                    p.line_segment([egui::pos2(rect.left() + 10.0, rect.top() + 1.0), egui::pos2(rect.right() - 10.0, rect.top() + 1.0)],
+                        Stroke::new(1.0, Color32::from_rgba_premultiplied(60, 70, 80, 90)));
+                    p.text(rect.center(), egui::Align2::CENTER_CENTER, label, disp(16.5), Color32::WHITE);
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         if running { self.stop() } else { self.start() }
                     }
                     if let Some(e) = &self.error {
@@ -616,7 +814,7 @@ impl eframe::App for App {
                     if !wallet.is_empty() && !self.s.other() && !self.s.switching() {
                         let url = format!("{SITE}/#/miner/{}/{}", self.s.pool_id(), wallet);
                         ui.vertical_centered(|ui| {
-                            if ui.link(RichText::new("View my stats on theminershaven.org").size(12.5).color(ACCENT)).clicked() {
+                            if ui.link(RichText::new("View my stats on theminershaven.org").size(13.0).color(ACCENT)).clicked() {
                                 ctx.open_url(egui::OpenUrl::new_tab(url));
                             }
                         });
@@ -634,7 +832,7 @@ impl eframe::App for App {
 
         // ---------- dashboard ----------
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::same(18)))
+            .frame(egui::Frame::new().inner_margin(Margin::same(20)))
             .show(ui, |ui| if self.switcher.is_some() { self.switch_dashboard_ui(ui) } else { self.dashboard_ui(ui) });
     }
 
@@ -655,13 +853,13 @@ fn capitalize(s: &str) -> String {
 impl App {
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         section(ui, "Pool");
-        segmented(ui, &mut self.s.pool_mode, &[("mh".to_string(), "Miners Haven".to_string(), true), ("other".to_string(), "Other pool".to_string(), true)], 30.0);
+        segmented(ui, &mut self.s.pool_mode, &[("mh".to_string(), "Miners Haven".to_string(), true), ("other".to_string(), "Other pool".to_string(), true)], 28.0);
 
         if self.s.other() {
             self.other_pool_ui(ui);
         } else {
-            section(ui, "Mining");
-            segmented(ui, &mut self.s.switch, &[(false, "One coin".to_string(), true), (true, "Profit switch".to_string(), true)], 30.0);
+            section(ui, "What to mine");
+            segmented(ui, &mut self.s.switch, &[(false, "One coin".to_string(), true), (true, "Profit switch".to_string(), true)], 28.0);
             if self.s.switch {
                 self.switch_ui(ui);
             } else {
@@ -683,7 +881,7 @@ impl App {
         if !algo.gpu() && !pearl_on_card {
             let min = if algo.gpu_capable() && !cards.is_empty() { 0 } else { 1 };
             self.s.threads = self.s.threads.max(min);
-            section(ui, &format!("CPU threads  ({} available)", self.cores));
+            section(ui, &format!("Processor threads  ({} available)", self.cores));
             ui.spacing_mut().slider_width = ui.available_width() - 56.0;
             ui.add(egui::Slider::new(&mut self.s.threads, min..=self.cores));
             if min == 0 {
@@ -736,19 +934,42 @@ impl App {
     fn our_pool_ui(&mut self, ui: &mut egui::Ui) {
         section(ui, "Coin");
         let cur = self.s.coin();
-        egui::ComboBox::from_id_salt("coin")
-            .selected_text(RichText::new(format!("{}  -  {}", cur.symbol, cur.name)).font(sb(13.5)))
-            .width(ui.available_width())
-            .height(400.0)
-            .show_ui(ui, |ui| {
-                for c in engine::COINS.iter().filter(|c| c.mh) {
-                    let tag = if c.algo.gpu() { "GPU" } else if c.algo.gpu_capable() { "GPU + CPU" } else { "CPU" };
-                    let label = format!("{}  -  {}   ({}, {tag})", c.symbol, c.name, c.algo.name());
-                    if ui.selectable_label(self.s.coin == c.id, label).clicked() {
-                        self.s.coin = c.id.into();
+        let icons = &self.icons;
+        let icon = |id: &str| icons.get(icon_key(id)).map(|t| t.id());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if let Some(t) = icon(cur.id) {
+                ui.add(egui::Image::new((t, egui::vec2(34.0, 34.0))));
+            }
+            let mut job = egui::text::LayoutJob::default();
+            job.append(cur.symbol, 0.0, egui::TextFormat::simple(disp(15.0), TEXT));
+            if !cur.name.eq_ignore_ascii_case(cur.symbol) {
+                job.append(&format!("   {}", cur.name), 0.0, egui::TextFormat::simple(FontId::proportional(13.5), SOFT));
+            }
+            egui::ComboBox::from_id_salt("coin")
+                .selected_text(job)
+                .width(ui.available_width())
+                .height(520.0)
+                .show_ui(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    for c in engine::COINS.iter().filter(|c| c.mh) {
+                        let tag = if c.algo.gpu() { "GPU" } else if c.algo.gpu_capable() { "GPU + CPU" } else { "CPU" };
+                        ui.horizontal(|ui| {
+                            if let Some(t) = icon(c.id) {
+                                ui.add(egui::Image::new((t, egui::vec2(22.0, 22.0))));
+                            }
+                            let mut job = egui::text::LayoutJob::default();
+                            job.append(c.symbol, 0.0, egui::TextFormat::simple(disp(14.0), TEXT));
+                            let name = if c.name.eq_ignore_ascii_case(c.symbol) { String::new() } else { format!("  {}", c.name) };
+                            job.append(&format!("{name}   "), 0.0, egui::TextFormat::simple(FontId::proportional(13.5), SOFT));
+                            job.append(&format!("{} · {tag}", c.algo.name()), 0.0, egui::TextFormat::simple(FontId::proportional(12.0), MUTED));
+                            if ui.add(egui::Button::selectable(self.s.coin == c.id, job).min_size(egui::vec2(0.0, 28.0))).clicked() {
+                                self.s.coin = c.id.into();
+                            }
+                        });
                     }
-                }
-            });
+                });
+        });
         let c = self.s.coin();
         let on = if c.algo.gpu() { "graphics card" } else if c.algo.gpu_capable() { "graphics card and processor" } else { "processor" };
         hint(ui, &format!("{}, mined on your {on}", c.algo.name()));
@@ -764,25 +985,18 @@ impl App {
             ("auto".to_string(), "Auto\nfastest".to_string(), true),
             ("us".to_string(), format!("US\n{}", if c.us { ms(pu) } else { "n/a".into() }), c.us),
             ("eu".to_string(), format!("EU\n{}", ms(pe)), true),
-        ], 42.0);
-        let note = if !c.us {
-            format!("{} runs on the EU server only.", c.symbol)
-        } else {
-            match self.s.region.as_str() {
-                "us" => "US (St. Louis), with EU as backup.".to_string(),
-                "eu" => "EU (Germany), with US as backup.".to_string(),
-                _ => "Picks the closer server; the other one is the backup.".to_string(),
-            }
-        };
-        hint(ui, &note);
+        ], 38.0);
+        if !c.us {
+            hint(ui, &format!("{} runs on the EU server only.", c.symbol));
+        }
 
         section(ui, "Payout");
-        segmented(ui, &mut self.s.solo, &[(false, "PPLNS".to_string(), true), (true, "SOLO".to_string(), true)], 30.0);
+        segmented(ui, &mut self.s.solo, &[(false, "PPLNS".to_string(), true), (true, "Solo".to_string(), true)], 28.0);
         hint(ui, if self.s.solo { "You keep the whole block when you find one." } else { "Steady payouts, shared with the other miners." });
 
-        section(ui, &format!("{} wallet address", self.s.coin().symbol));
+        section(ui, &format!("Your {} wallet address", self.s.coin().symbol));
         ui.add(egui::TextEdit::multiline(self.s.wallet_mut()).desired_rows(2).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8))
-            .hint_text(RichText::new("Paste the address the pool should pay").color(Color32::from_rgb(0x45, 0x53, 0x6c))));
+            .hint_text(RichText::new("Paste the address the pool should pay").color(PLACEHOLDER)));
 
         section(ui, "Worker name");
         input(ui, &mut self.s.worker, "rig1");
@@ -840,7 +1054,7 @@ impl App {
 
     /// Processor threads and cards for profit switching.
     fn switch_devices_ui(&mut self, ui: &mut egui::Ui) {
-        section(ui, &format!("CPU threads  ({} available)", self.cores));
+        section(ui, &format!("Processor threads  ({} available)", self.cores));
         ui.spacing_mut().slider_width = ui.available_width() - 56.0;
         ui.add(egui::Slider::new(&mut self.s.threads, 0..=self.cores));
         hint(ui, "0 leaves the processor out.");
@@ -878,21 +1092,16 @@ impl App {
         let coins: Vec<String> = st.slots.iter().filter(|s| !s.symbol.is_empty()).map(|s| s.symbol.clone()).collect();
         let mut uniq = coins.clone();
         uniq.dedup();
-        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
+        ui.spacing_mut().item_spacing = egui::vec2(12.0, 12.0);
         ui.columns(4, |c| {
             card(&mut c[0], "Earning (est.)", if total > 0.0 { format!("{} /day", usd(total)) } else { "-".into() }, ACCENT);
             card(&mut c[1], "Accepted", acc.to_string(), GREEN);
             card(&mut c[2], "Rejected", rej.to_string(), if rej > 0 { RED } else { TEXT });
             card(&mut c[3], "Mining", if uniq.is_empty() { st.phase.clone() } else { uniq.join(" + ") }, TEXT);
         });
-        egui::Frame::new()
-            .fill(SURFACE)
-            .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::symmetric(16, 12))
-            .show(ui, |ui| {
+        glass(ui, Margin::symmetric(18, 14), true, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("PROFIT SWITCHING").font(sb(10.5)).color(MUTED).extra_letter_spacing(0.7));
+                ui.label(RichText::new("Profit switching").font(disp(17.0)).color(TEXT));
                 if st.slots.is_empty() {
                     ui.label(RichText::new(capitalize(&st.phase)).color(SOFT));
                 }
@@ -904,8 +1113,8 @@ impl App {
                     for s in &st.slots {
                         let rate = s.stats.as_ref().map(|x| *x.hashrate.lock().unwrap()).unwrap_or(0.0);
                         let next = s.table.iter().find(|x| x.0 != s.symbol).map(|x| format!("{} {}", x.0, usd(x.1))).unwrap_or_else(|| "-".into());
-                        ui.label(RichText::new(s.name.to_uppercase()).font(sb(13.0)).color(TEXT));
-                        ui.label(RichText::new(if s.symbol.is_empty() { "-".to_string() } else { s.symbol.clone() }).font(sb(13.0)).color(ACCENT));
+                        ui.label(RichText::new(capitalize(&s.name)).font(sb(13.5)).color(TEXT));
+                        ui.label(RichText::new(if s.symbol.is_empty() { "-".to_string() } else { s.symbol.clone() }).font(disp(14.0)).color(ACCENT));
                         ui.label(RichText::new(hr(rate)).monospace().color(SOFT));
                         ui.label(RichText::new(usd(s.usd_day)).monospace().color(GREEN));
                         ui.label(RichText::new(next).size(12.0).color(MUTED));
@@ -919,15 +1128,10 @@ impl App {
                         left.as_secs() / 60, left.as_secs() % 60)).size(11.5).color(MUTED));
                 }
             });
-        egui::Frame::new()
-            .fill(INPUT)
-            .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::symmetric(16, 12))
-            .show(ui, |ui| {
+        glass(ui, Margin::symmetric(18, 12), false, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.set_min_height(ui.available_height());
-                ui.label(RichText::new("LOG").font(sb(10.5)).color(MUTED).extra_letter_spacing(0.7));
+                ui.label(RichText::new("Activity").font(sb(13.0)).color(SOFT));
                 egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
                     let logs = self.logs.lock().unwrap();
                     for l in logs.iter() {
@@ -974,9 +1178,9 @@ impl App {
         // huge pages notice
         if matches!(self.hp, Status::NeedsAdmin | Status::GrantedSignOutNeeded | Status::Failed) {
             egui::Frame::new()
-                .fill(Color32::from_rgb(0x2a, 0x1e, 0x06))
+                .fill(Color32::from_rgba_premultiplied(36, 24, 2, 150))
                 .stroke(Stroke::new(1.0, Color32::from_rgb(0x6b, 0x4a, 0x0b)))
-                .corner_radius(CornerRadius::same(10))
+                .corner_radius(CornerRadius::same(12))
                 .inner_margin(Margin::symmetric(14, 10))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
@@ -1018,13 +1222,118 @@ impl App {
         };
         let gpu_coin = self.s.algo().gpu() || (self.s.algo().gpu_capable() && !devices.is_empty());
 
-        ui.spacing_mut().item_spacing = egui::vec2(10.0, 10.0);
-        ui.columns(4, |c| {
-            card(&mut c[0], "Hashrate", hr(rate), ACCENT);
-            card(&mut c[1], "Accepted", acc.to_string(), GREEN);
-            card(&mut c[2], "Rejected", rej.to_string(), if rej > 0 { RED } else { TEXT });
-            card(&mut c[3], "Share diff", if diff_text.is_empty() { dash(diff) } else { diff_text.clone() }, TEXT);
+        let running = self.running();
+        let coin = self.s.coin();
+        ui.spacing_mut().item_spacing = egui::vec2(12.0, 12.0);
+
+        // ---- the hashrate panel ----
+        glass(ui, Margin::symmetric(22, 18), true, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                if !self.s.other() {
+                    if let Some(t) = self.icons.get(icon_key(coin.id)) {
+                        ui.add(egui::Image::new((t.id(), egui::vec2(42.0, 42.0))));
+                    }
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    let (title, sub) = if self.s.other() {
+                        (self.s.algo().name().to_string(), "Other pool".to_string())
+                    } else {
+                        let name = if coin.name.eq_ignore_ascii_case(coin.symbol) { coin.symbol.to_string() } else { format!("{}  {}", coin.symbol, coin.name) };
+                        (name, format!("{}  ·  {}", coin.algo.name(), if self.s.solo { "Solo" } else { "PPLNS" }))
+                    };
+                    ui.label(RichText::new(title).font(disp(19.0)).color(TEXT));
+                    let line = if conn { format!("{sub}  ·  {pool}") } else if running { format!("{sub}  ·  connecting...") } else { sub };
+                    ui.label(RichText::new(line).size(13.0).color(if conn { SOFT } else { MUTED }));
+                });
+            });
+            ui.add_space(6.0);
+            let text = hr(rate);
+            let (num, unit) = text.rsplit_once(' ').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((text.clone(), String::new()));
+            let live = running && rate > 0.0;
+            // drawn directly, so the big number and the two counters never squeeze each other
+            let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 66.0), egui::Sense::hover());
+            let p = ui.painter();
+            let big = p.layout_no_wrap(num, disp(56.0), if live { TEXT } else { MUTED });
+            let base = row.bottom() - 4.0;
+            let bw = big.size().x;
+            p.galley(egui::pos2(row.left() - 2.0, base - big.size().y + 6.0), big, TEXT);
+            p.text(egui::pos2(row.left() + bw + 6.0, base - 4.0), egui::Align2::LEFT_BOTTOM, unit, disp(22.0), if live { ACCENT } else { MUTED });
+            let mut x = row.right();
+            for (label, v, col) in [("Rejected", rej, if rej > 0 { RED } else { SOFT }), ("Accepted", acc, if acc > 0 { GREEN } else { SOFT })] {
+                let g = p.layout_no_wrap(v.to_string(), disp(30.0), col);
+                let lw = p.layout_no_wrap(label.to_string(), FontId::proportional(12.5), MUTED).size().x;
+                let w = g.size().x.max(lw);
+                p.text(egui::pos2(x - w, base - 36.0), egui::Align2::LEFT_BOTTOM, label, FontId::proportional(12.5), MUTED);
+                p.galley(egui::pos2(x - w, base - g.size().y + 4.0), g, col);
+                x -= w + 36.0;
+            }
+            ui.add_space(6.0);
+
+            // chart: the last 30 minutes in the website's beam colours
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 132.0), egui::Sense::hover());
+            let p = ui.painter_at(rect.expand(4.0));
+            for i in 0..=3 {
+                let y = rect.top() + rect.height() * i as f32 / 3.0;
+                p.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], Stroke::new(1.0, if i == 3 { EDGE_2 } else { BORDER }));
+            }
+            let hist: Vec<f64> = match &self.engine {
+                Some(e) => e.stats.history.lock().unwrap().iter().copied().chain(std::iter::once(rate)).collect(),
+                None => vec![],
+            };
+            if hist.len() >= 2 {
+                let max = hist.iter().cloned().fold(1.0, f64::max) * 1.18;
+                let n = 360.0f32;
+                let pts: Vec<egui::Pos2> = hist.iter().enumerate().map(|(i, v)| {
+                    let x = rect.right() - (hist.len() - 1 - i) as f32 / n * rect.width();
+                    let y = rect.bottom() - (*v / max) as f32 * rect.height();
+                    egui::pos2(x.max(rect.left()), y)
+                }).collect();
+                // the colour runs cyan to violet along the line itself, however much of the chart it covers
+                let (x0, x1) = (pts[0].x, pts.last().unwrap().x);
+                let tcol = |x: f32| beam(((x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0));
+                // light falling from the line to the floor
+                let mut m = egui::Mesh::default();
+                for (i, q) in pts.iter().enumerate() {
+                    let c = tcol(q.x);
+                    m.colored_vertex(*q, Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 46));
+                    m.colored_vertex(egui::pos2(q.x, rect.bottom()), Color32::TRANSPARENT);
+                    if i > 0 {
+                        let k = (2 * i) as u32;
+                        m.add_triangle(k - 2, k - 1, k);
+                        m.add_triangle(k - 1, k + 1, k);
+                    }
+                }
+                p.add(m);
+                for w in pts.windows(2) {
+                    let c = tcol(w[1].x);
+                    p.line_segment([w[0], w[1]], Stroke::new(6.0, Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 28)));
+                }
+                for w in pts.windows(2) {
+                    p.line_segment([w[0], w[1]], Stroke::new(2.2, tcol(w[1].x)));
+                }
+                let last = *pts.last().unwrap();
+                p.circle_filled(last, 7.0, tcol(last.x).gamma_multiply(0.25));
+                p.circle_filled(last, 3.5, tcol(last.x));
+                p.text(rect.left_top() + egui::vec2(2.0, 3.0), egui::Align2::LEFT_TOP, hr(max / 1.18), FontId::proportional(11.5), MUTED);
+                p.text(rect.left_bottom() + egui::vec2(2.0, -3.0), egui::Align2::LEFT_BOTTOM, "30 min ago", FontId::proportional(11.5), MUTED);
+                p.text(rect.right_bottom() + egui::vec2(-2.0, -3.0), egui::Align2::RIGHT_BOTTOM, "now", FontId::proportional(11.5), MUTED);
+            } else {
+                p.text(rect.center(), egui::Align2::CENTER_CENTER,
+                    if running { "Collecting the first numbers..." } else { "Press Start mining to see your hashrate here" },
+                    FontId::proportional(14.0), MUTED);
+            }
+            if !devices.is_empty() {
+                ui.add_space(4.0);
+                for d in &devices {
+                    ui.label(RichText::new(d).monospace().size(12.0).color(SOFT));
+                }
+            }
         });
+
+        // ---- the smaller figures ----
         let temp_col = |t: u64, warm: u64, hot: u64| if t == 0 { MUTED } else if t >= hot { RED } else if t >= warm { WARN } else { GREEN };
         let temp_text = |t: u64| if t == 0 { "-".to_string() } else { format!("{t}°C") };
         let (cpu_t, gpu_t) = match &self.engine {
@@ -1032,95 +1341,34 @@ impl App {
             None => (0, 0),
         };
         ui.columns(4, |c| {
-            card(&mut c[0], "Block height", dash(height), TEXT);
-            card(&mut c[1], "Uptime", if self.running() { uptime(up) } else { "-".into() }, TEXT);
-            card(&mut c[2], "CPU temp", temp_text(cpu_t), temp_col(cpu_t, 80, 90));
+            card(&mut c[0], "Share difficulty", if diff_text.is_empty() { dash(diff) } else { diff_text.clone() }, TEXT);
+            card(&mut c[1], "Block height", dash(height), TEXT);
+            card(&mut c[2], "Uptime", if running { uptime(up) } else { "-".into() }, TEXT);
             if gpu_coin {
-                card(&mut c[3], "GPU temp", temp_text(gpu_t), temp_col(gpu_t, 75, 85));
+                card(&mut c[3], "Graphics card", temp_text(gpu_t), temp_col(gpu_t, 75, 85));
+            } else if cpu_t > 0 || !running {
+                card(&mut c[3], "Processor", temp_text(cpu_t), temp_col(cpu_t, 80, 90));
             } else {
-                card(&mut c[3], "Huge pages", if !self.running() { "-".into() } else if huge { "On".into() } else { "Off".into() },
-                    if huge { GREEN } else { MUTED });
+                card(&mut c[3], "Huge pages", if huge { "On".into() } else { "Off".into() }, if huge { GREEN } else { MUTED });
             }
         });
-        if self.running() || !devices.is_empty() {
-            ui.vertical(|ui| {
+
+        // ---- activity ----
+        glass(ui, Margin::symmetric(18, 12), false, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.set_min_height(ui.available_height());
+            ui.label(RichText::new("Activity").font(sb(13.0)).color(SOFT));
+            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
-                if conn {
-                    ui.label(RichText::new(format!("•  Connected to {pool}")).size(11.5).color(GREEN));
-                } else if self.running() {
-                    ui.label(RichText::new("•  Connecting to the pool...").size(11.5).color(MUTED));
-                }
-                for d in &devices {
-                    ui.label(RichText::new(d).monospace().size(12.0).color(SOFT));
-                }
-            });
-        }
-
-        // hashrate chart
-        egui::Frame::new()
-            .fill(SURFACE)
-            .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::symmetric(16, 12))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("HASHRATE  (LAST 30 MIN)").font(sb(10.5)).color(MUTED).extra_letter_spacing(0.7));
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 120.0), egui::Sense::hover());
-                let p = ui.painter_at(rect);
-                for i in 1..4 {
-                    let y = rect.top() + rect.height() * i as f32 / 4.0;
-                    p.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], Stroke::new(1.0, BORDER));
-                }
-                let hist: Vec<f64> = match &self.engine {
-                    Some(e) => e.stats.history.lock().unwrap().iter().copied().chain(std::iter::once(rate)).collect(),
-                    None => vec![],
-                };
-                if hist.len() >= 2 {
-                    let max = hist.iter().cloned().fold(1.0, f64::max) * 1.15;
-                    let n = 360.0f32;
-                    let pts: Vec<egui::Pos2> = hist.iter().enumerate().map(|(i, v)| {
-                        let x = rect.right() - (hist.len() - 1 - i) as f32 / n * rect.width();
-                        let y = rect.bottom() - (*v / max) as f32 * rect.height();
-                        egui::pos2(x.max(rect.left()), y)
-                    }).collect();
-                    let mut fill = pts.clone();
-                    fill.push(egui::pos2(pts.last().unwrap().x, rect.bottom()));
-                    fill.push(egui::pos2(pts[0].x, rect.bottom()));
-                    for w in pts.windows(2) {
-                        // soft area under the line, as thin vertical quads
-                        let q = vec![w[0], w[1], egui::pos2(w[1].x, rect.bottom()), egui::pos2(w[0].x, rect.bottom())];
-                        p.add(egui::Shape::convex_polygon(q, Color32::from_rgba_unmultiplied(0x2d, 0xd4, 0xbf, 28), Stroke::NONE));
-                    }
-                    p.add(egui::Shape::line(pts, Stroke::new(2.0, ACCENT)));
-                    p.text(rect.left_top() + egui::vec2(4.0, 2.0), egui::Align2::LEFT_TOP, hr(max / 1.15),
-                        egui::FontId::proportional(10.0), MUTED);
-                } else {
-                    p.text(rect.center(), egui::Align2::CENTER_CENTER,
-                        if self.running() { "collecting data..." } else { "start mining to see your hashrate" },
-                        egui::FontId::proportional(13.0), MUTED);
+                let logs = self.logs.lock().unwrap();
+                for l in logs.iter() {
+                    let col = if l.contains("accepted") { GREEN } else if l.contains("rejected") || l.contains("lost") || l.contains("could not") {
+                        RED
+                    } else if l.contains("huge pages") || l.contains("DAG") || l.contains("epoch") { WARN } else { SOFT };
+                    ui.label(RichText::new(l).monospace().size(12.0).color(col));
                 }
             });
-
-        // log
-        egui::Frame::new()
-            .fill(INPUT)
-            .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::symmetric(16, 12))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.set_min_height(ui.available_height());
-                ui.label(RichText::new("LOG").font(sb(10.5)).color(MUTED).extra_letter_spacing(0.7));
-                egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
-                    let logs = self.logs.lock().unwrap();
-                    for l in logs.iter() {
-                        let col = if l.contains("accepted") { GREEN } else if l.contains("rejected") || l.contains("lost") || l.contains("could not") {
-                            RED
-                        } else if l.contains("huge pages") || l.contains("DAG") || l.contains("epoch") { WARN } else { SOFT };
-                        ui.label(RichText::new(l).monospace().size(12.0).color(col));
-                    }
-                });
-            });
+        });
     }
 }
 
@@ -1129,8 +1377,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Miners Haven Miner")
-            .with_inner_size([1120.0, 760.0])
-            .with_min_inner_size([940.0, 620.0])
+            .with_inner_size([1200.0, 820.0])
+            .with_min_inner_size([1000.0, 680.0])
             .with_icon(Arc::new(icon)),
         ..Default::default()
     };
