@@ -1,5 +1,10 @@
-Miners Haven Miner 2.21  -  theminershaven.org
+Miners Haven Miner 2.22  -  theminershaven.org
 =============================================
+
+NEW IN 2.22
+  A new look that matches theminershaven.org: the site's dark backdrop and glass panels, the
+  Miners Haven logo, each coin's icon in the coin list, a large hashrate figure with a chart,
+  and a roomier settings panel. Mining itself is unchanged.
 
 NEW IN 2.21
   Mercatura (MCA, MercaHash V2) on graphics cards and processors. Every hash needs 16 MB of
