@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[derive(Parser, Debug)]
 #[command(name = "mhminer", version, about = "Miners Haven Miner - RandomX CPU miner for theminershaven.org")]
 struct Args {
-    /// Coin to mine: qrl, qtc, abrs, fpow, firo, zano, prl, erg, xbtc, north, vrsc, bc3 or excc. Picks the Miners Haven pool and port for you.
+    /// Coin to mine: qrl, qtc, abrs, fpow, firo, zano, prl, erg, xbtc, north, vrsc, bc3, excc, etc or mca. Picks the Miners Haven pool and port for you.
     /// With --pool, any coin of the same algorithm works (e.g. qrl for Monero, abrs for Ravencoin);
     /// dgb-skein and dgb-qubit work with --pool only.
     #[arg(long, default_value = "qrl")]
@@ -136,7 +136,7 @@ fn main() {
     let cpu = rx::cpu_flags();
     let cores = num_cpus::get();
     // Quantus on a PC with a GPU: the GPU does the work unless --threads asks for CPU threads too
-    let qtc_gpu = engine::coin(&args.coin).map(|c| matches!(c.algo, engine::Algo::QPow | engine::Algo::Bc3Hash)).unwrap_or(false) && !gpu::list_gpus().is_empty();
+    let qtc_gpu = engine::coin(&args.coin).map(|c| matches!(c.algo, engine::Algo::QPow | engine::Algo::Bc3Hash | engine::Algo::MercaHash)).unwrap_or(false) && !gpu::list_gpus().is_empty();
     let threads = match args.threads {
         Some(t) => if qtc_gpu { t } else { t.max(1) },
         None if qtc_gpu && args.bench.is_none() => 0,
@@ -160,6 +160,11 @@ fn main() {
                 let g = mhminer::bc3miner::bench_gpu(&args.gpus, secs, log.clone());
                 let rate = if args.threads == Some(0) { 0.0 } else { mhminer::bc3miner::bench(threads.max(1), secs, log) };
                 println!(" benchmark BC3Hash: CPU {} with {} threads, GPU {}", hr(rate), threads.max(1), hr(g));
+            }
+            engine::Algo::MercaHash => {
+                let g = mhminer::mcaminer::bench_gpu(&args.gpus, secs, log.clone());
+                let rate = if args.threads == Some(0) { 0.0 } else { mhminer::mcaminer::bench(threads.max(1), secs, log) };
+                println!(" benchmark MercaHash V2: CPU {} with {} threads, GPU {}", hr(rate), threads.max(1), hr(g));
             }
             engine::Algo::Equihash1445 => {
                 engine::SOLUTIONS.store(true, std::sync::atomic::Ordering::Relaxed);

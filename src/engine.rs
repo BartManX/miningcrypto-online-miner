@@ -41,6 +41,8 @@ pub enum Algo {
     Equihash1445,
     /// Ethereum Classic (ETC): Etchash (ethash with 60000-block epochs), graphics card
     Etchash,
+    /// Mercatura (MCA): MercaHash V2 (16 MiB scratchpad per hash), graphics cards and CPU
+    MercaHash,
 }
 
 impl Algo {
@@ -62,6 +64,7 @@ impl Algo {
             Algo::Bc3Hash => "BC3Hash",
             Algo::Equihash1445 => "Equihash 144,5",
             Algo::Etchash => "Etchash",
+            Algo::MercaHash => "MercaHash V2",
         }
     }
     /// GPU only (no CPU mining)
@@ -70,7 +73,7 @@ impl Algo {
     }
     /// can use graphics cards
     pub fn gpu_capable(self) -> bool {
-        self.gpu() || self == Algo::QPow || self == Algo::Pearl || self == Algo::Bc3Hash
+        self.gpu() || self == Algo::QPow || self == Algo::Pearl || self == Algo::Bc3Hash || self == Algo::MercaHash
     }
 }
 
@@ -107,6 +110,7 @@ pub const COINS: &[Coin] = &[
     Coin { id: "bc3", symbol: "BC3", name: "BitcoinIII", algo: Algo::Bc3Hash, port: 3611, us: true, mh: true },
     Coin { id: "excc", symbol: "EXCC", name: "ExchangeCoin", algo: Algo::Equihash1445, port: 3631, us: true, mh: true },
     Coin { id: "etc", symbol: "ETC", name: "Ethereum Classic", algo: Algo::Etchash, port: 3691, us: true, mh: true },
+    Coin { id: "mca", symbol: "MCA", name: "Mercatura", algo: Algo::MercaHash, port: 3711, us: true, mh: true },
 ];
 
 pub fn coin(id: &str) -> Option<&'static Coin> {
@@ -378,6 +382,7 @@ impl Engine {
             Algo::RandomNorth => crate::northminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::VerusHash => crate::verusminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Bc3Hash => crate::bc3miner::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::MercaHash => crate::mcaminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
             Algo::Equihash1445 => crate::exccminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
         };
         // a speed line in the log once a minute
@@ -474,7 +479,7 @@ mod port_tests {
     #[test]
     fn ports_match_the_pools() {
         let want = [("qrl", 3181), ("qtc", 3101), ("abrs", 3161), ("fpow", 3361), ("vrsc", 3531), ("firo", 3121), ("zano", 3061), ("prl", 3001),
-            ("erg", 3141), ("xbtc", 3441), ("north", 3321), ("bc3", 3611), ("excc", 3631)];
+            ("erg", 3141), ("xbtc", 3441), ("north", 3321), ("bc3", 3611), ("excc", 3631), ("etc", 3691), ("mca", 3711)];
         for (id, port) in want {
             assert_eq!(coin(id).unwrap().port, port, "{id}");
         }

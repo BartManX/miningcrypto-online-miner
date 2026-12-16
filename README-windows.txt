@@ -1,5 +1,15 @@
-Miners Haven Miner 2.20  -  theminershaven.org
+Miners Haven Miner 2.21  -  theminershaven.org
 =============================================
+
+NEW IN 2.21
+  Mercatura (MCA, MercaHash V2) on graphics cards and processors. Every hash needs 16 MB of
+  memory, so a card works on as many hashes at once as its memory holds: an RTX 5060 Ti 16 GB
+  does about 3.9 kH/s. Processor threads can mine too: around 100 H/s per thread, up to what the
+  computer's memory can deliver (about 700 H/s on a 20-core desktop, reached with 8 threads).
+  With a graphics card the processor is off unless you pick threads. MCA addresses start with
+  mca1. Pick "Mercatura" in the coin list, or on the command line:
+  mhminer --coin mca --wallet mca1...   (add --threads 8 to use the processor as well)
+  Every share a card finds is computed again on the processor before it is sent.
 
 NEW IN 2.20
   Ethereum Classic (ETC, Etchash) on graphics cards with 6 GB of memory or more (the ETC DAG is

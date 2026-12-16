@@ -11,6 +11,8 @@ pub mod fee;
 pub mod gpu;
 pub mod hugepages;
 pub mod job;
+pub mod mca;
+pub mod mcaminer;
 pub mod northminer;
 pub mod pearl;
 pub mod pearlminer;

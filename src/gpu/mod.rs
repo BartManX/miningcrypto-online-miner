@@ -11,6 +11,7 @@ pub mod dgb_cl;
 pub mod ergo_cl;
 pub mod etchash;
 pub mod kernel;
+pub mod mca_cl;
 pub mod pool;
 pub mod progpow;
 pub mod qpow_cl;
