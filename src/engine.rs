@@ -211,8 +211,21 @@ pub fn pool_list(coin_id: &str, solo: bool, large: bool, region: Region, pings: 
 /// Pool id on theminershaven.org (for the stats page link).
 pub fn pool_id(coin_id: &str, solo: bool) -> String {
     let c = coin(coin_id).map(|c| c.id).unwrap_or(coin_id);
-    let c = match c { "prl" => "pearl", other => other };
+    // the pool names on the site differ from a few of the miner's coin ids
+    let c = match c { "prl" => "pearl", "erg" => "ergo", "north" => "truenorth", other => other };
     format!("{c}-{}", if solo { "solo" } else { "pplns" })
+}
+
+#[cfg(test)]
+mod pool_id_tests {
+    #[test]
+    fn site_pool_names() {
+        assert_eq!(super::pool_id("erg", true), "ergo-solo");
+        assert_eq!(super::pool_id("erg", false), "ergo-pplns");
+        assert_eq!(super::pool_id("north", true), "truenorth-solo");
+        assert_eq!(super::pool_id("prl", false), "pearl-pplns");
+        assert_eq!(super::pool_id("abrs", true), "abrs-solo");
+    }
 }
 
 pub fn default_threads() -> usize {
