@@ -16,6 +16,7 @@ Windows desktop app plus the `mhminer` command line for Windows and Linux.
 | Quantus (QTC) | QPoW | GPU or CPU |
 | ABRS | KawPoW | GPU |
 | FiloPOW (FPOW) | KawPoW | GPU |
+| SealNet (SLNT) | KawPoW | GPU |
 | Firo (FIRO) | FiroPoW | GPU |
 | Zano (ZANO) | ProgPowZ | GPU |
 | QRL | RandomX | CPU |
@@ -58,7 +59,7 @@ mhminer --coin xbtc --wallet YOUR_XBTC_ADDRESS --worker rig1
 
 | Option | Meaning |
 | --- | --- |
-| `--coin X` | qrl, qtc, abrs, firo, zano, prl, erg, xbtc, north (dgb-skein, dgb-qubit with `--pool` only) |
+| `--coin X` | qrl, qtc, abrs, fpow, slnt, firo, zano, prl, erg, xbtc, north (dgb-skein, dgb-qubit with `--pool` only) |
 | `--solo` | mine SOLO instead of PPLNS |
 | `--region X` | auto, us or eu (default auto) |
 | `--large` | high-difficulty port for big rigs and rentals |

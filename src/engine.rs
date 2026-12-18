@@ -100,6 +100,7 @@ pub const COINS: &[Coin] = &[
     Coin { id: "qtc", symbol: "QTC", name: "Quantus", algo: Algo::QPow, port: 3101, us: true, mh: true },
     Coin { id: "abrs", symbol: "ABRS", name: "Aurora Borealis", algo: Algo::KawPow, port: 3161, us: true, mh: true },
     Coin { id: "fpow", symbol: "FPOW", name: "FiloPOW", algo: Algo::KawPow, port: 3361, us: true, mh: true },
+    Coin { id: "slnt", symbol: "SLNT", name: "SealNet", algo: Algo::KawPow, port: 3771, us: true, mh: true },
     Coin { id: "firo", symbol: "FIRO", name: "Firo", algo: Algo::FiroPow, port: 3121, us: true, mh: true },
     Coin { id: "evr", symbol: "EVR", name: "Evrmore", algo: Algo::EvrProgPow, port: 3381, us: true, mh: true },
     Coin { id: "zano", symbol: "ZANO", name: "Zano", algo: Algo::ProgPowZ, port: 3061, us: true, mh: true },
@@ -500,7 +501,7 @@ mod port_tests {
     fn ports_match_the_pools() {
         let want = [("qrl", 3181), ("qtc", 3101), ("abrs", 3161), ("fpow", 3361), ("vrsc", 3531), ("firo", 3121), ("zano", 3061), ("prl", 3001),
             ("erg", 3141), ("xbtc", 3441), ("north", 3321), ("bc3", 3611), ("excc", 3631), ("etc", 3691), ("mca", 3711),
-            ("havn", 3731), ("havn-yespower", 3751)];
+            ("havn", 3731), ("havn-yespower", 3751), ("slnt", 3771)];
         for (id, port) in want {
             assert_eq!(coin(id).unwrap().port, port, "{id}");
         }

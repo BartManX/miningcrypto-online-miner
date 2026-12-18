@@ -60,7 +60,7 @@ COINS
   On your processor (CPU):    QRL (RandomX)   NORTH (TrueNorth, RandomNorth)   VRSC (Verus, VerusHash 2.3)
   On your graphics card (GPU): BC3 (BitcoinIII, BC3Hash) - also runs on the processor
   On your NVIDIA graphics card: EXCC (ExchangeCoin, Equihash 144,5) - needs 3 GB of graphics memory or more
-  On your graphics card (GPU): ABRS (KawPoW)  FPOW (KawPoW)  FIRO (FiroPoW)  ZANO (ProgPowZ)
+  On your graphics card (GPU): ABRS (KawPoW)  FPOW (KawPoW)  SLNT (KawPoW)  FIRO (FiroPoW)  ZANO (ProgPowZ)
   On your graphics card (GPU): EVR (Evrmore, EvrProgPoW) - needs 6 GB of graphics memory or more
   On your graphics card (GPU): ERG (Ergo, Autolykos2) - needs 8 GB of graphics memory or more
   On GPU and/or CPU:           QTC (QPoW)
@@ -83,7 +83,7 @@ PROFIT SWITCHING (new in 2.12)
   "Whole rig, one coin": the whole computer mines the same coin.
   The first start runs a short speed test (20 s) per algorithm and device; results are saved in bench.json
   next to the settings and improved from the real speed while mining.
-  Coins without a market price (ABRS, FPOW, XBTC, NORTH) are not switched to. Exchange account (ticker:address)
+  Coins without a market price (ABRS, FPOW, SLNT, XBTC, NORTH) are not switched to. Exchange account (ticker:address)
   is used for coins without an address on the pools that pay exchange accounts.
   Command line: mhminer.exe --switch --addr qrl=Q... --addr zano=Z... --addr firo=a... --worker rig1
                 (add --switch-mode rig for one coin on the whole computer, --exchange btc:bc1q... optional)
@@ -116,7 +116,7 @@ COMMAND LINE (mhminer.exe)
   Options:
     --switch      profit switching (see above); --addr coin=address (repeat), --switch-mode devices|rig,
                   --exchange ticker:address
-    --coin X      qrl, qtc, abrs, fpow, firo, evr, zano, prl, erg, xbtc, north, vrsc, bc3, excc
+    --coin X      qrl, qtc, abrs, fpow, slnt, firo, evr, zano, prl, erg, xbtc, north, vrsc, bc3, excc
     --solo        mine SOLO instead of PPLNS
     --region X    auto, us or eu (default auto: the faster server, other one as backup)
     --large       high-difficulty port for big rigs / rentals
