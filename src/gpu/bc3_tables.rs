@@ -221,6 +221,46 @@ fn curve_table(base: Pt, window: u32) -> Vec<u64> {
     out
 }
 
+/// One curve's rows for signed digits: [digits][2^(window-1)] points j * 2^(window * row) * P for
+/// j = 1..=2^(window-1), x then y, 4 limbs each (a negative digit uses -P = (x, p - y)).
+fn curve_table_signed(base: Pt, window: u32) -> Vec<u64> {
+    let entries = 1usize << (window - 1);
+    let nd = digits(window);
+    let mut out = Vec::with_capacity(nd * entries * 8);
+    let mut b = base;
+    for _ in 0..nd {
+        let mut row: Vec<Pt> = Vec::with_capacity(entries);
+        row.push(b);
+        let mut lo = 1usize;
+        while row.len() < entries - 1 {
+            let level: Vec<Pt> = row[lo - 1..2 * lo - 1].to_vec();
+            let even = double_all(&level);
+            let odd = add_all(&even, &b);
+            for k in 0..level.len() {
+                row.push(even[k]);
+                if row.len() < entries - 1 || k + 1 < level.len() { row.push(odd[k]); }
+            }
+            lo *= 2;
+        }
+        row.truncate(entries - 1);
+        // the last entry, 2^(window-1) * b, doubles 2^(window-2) * b
+        let top = double_all(&[row[(entries >> 1) - 1]])[0];
+        row.push(top);
+        // next base: 2^window * b
+        b = double_all(&[top])[0];
+        for (x, y) in &row {
+            out.extend_from_slice(x);
+            out.extend_from_slice(y);
+        }
+    }
+    out
+}
+
+/// The signed-digit table of curve `curve` (0..4) for a window of `window` bits.
+pub fn ec_table_signed_curve(curve: usize, window: u32) -> Vec<u64> {
+    curve_table_signed(POINTS[curve], window)
+}
+
 /// The whole table: the four curves one after the other (built on four threads).
 pub fn ec_table(window: u32) -> Vec<u64> {
     let handles: Vec<_> = POINTS.iter().map(|p| { let p = *p; std::thread::spawn(move || curve_table(p, window)) }).collect();
@@ -250,6 +290,23 @@ mod tests {
         let want: Vec<u64> = include_bytes!("../../assets/bc3/pow256.bin").chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
         assert!(pow256_table(8) == want, "table differs from the reference");
         assert_eq!(pow256_table(16).len(), 16 * 65536 * 4);
+    }
+
+    /// Entry j of signed row d is the same point as entry j of the unsigned table (same window).
+    #[test]
+    fn signed_table_matches_unsigned() {
+        for w in [6u32, 8] {
+            let u = curve_table(POINTS[1], w);
+            let sg = curve_table_signed(POINTS[1], w);
+            let (ue, se) = ((1usize << w) - 1, 1usize << (w - 1));
+            for d in 0..digits(w) {
+                for j in 1..=se {
+                    let a = &u[(d * ue + j - 1) * 8..(d * ue + j) * 8];
+                    let b = &sg[(d * se + j - 1) * 8..(d * se + j) * 8];
+                    assert_eq!(a, b, "window {w} row {d} entry {j}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -275,6 +275,10 @@ static void bc3_hash(const uchar *data, int len, uchar *out, __global const u64 
     n = put_tag(buf, SFX_SHA3_512, 9); for (int i = 0; i < len; i++) buf[n + i] = data[i];
     sha3(buf, n + len, 64, pre);
     bc3_mix512(pre, mix, pow64, pow128, pow256, ectab);
+#if defined(PROF_NO_STD)
+    for (int i = 0; i < 48; i++) s384[i] = mix[i % 32] ^ i; for (int i = 0; i < 64; i++) { s512[i] = mix[i % 32] + i; bb[i] = data[i]; }
+    for (int i = 0; i < 20; i++) r160[i] = data[i + 60]; for (int i = 0; i < 32; i++) bs[i] = data[i] ^ 7;
+#else
     n = put_tag(buf, SFX_SHA3_384, 9); for (int i = 0; i < len; i++) buf[n + i] = data[i];
     sha3(buf, n + len, 48, s384);
     n = put_tag(buf, SFX_SHA512, 8); for (int i = 0; i < len; i++) buf[n + i] = data[i];
@@ -285,6 +289,7 @@ static void bc3_hash(const uchar *data, int len, uchar *out, __global const u64 
     blake2s(buf, n + len, ps, bs);
     n = put_tag(buf, SFX_B2B, 8); for (int i = 0; i < len; i++) buf[n + i] = data[i];
     blake2b(buf, n + len, pb, bb);
+#endif
     uchar fin[320];
     n = put_tag(fin, SFX_SHA3_256, 9);
     for (int i = 0; i < 48; i++) fin[n++] = s384[i];

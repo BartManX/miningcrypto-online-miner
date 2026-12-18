@@ -40,17 +40,23 @@ s = re.sub(r'(?m)^static (void|int|u64|uint) ', r'DEVICE \1 ', s)
 assert '__constant' not in s and '__global' not in s and '__kernel' not in s, 'OpenCL qualifier left'
 out_dir = os.path.join(here, '..', '..', 'kernels')
 gen_madc.test(2000)
-cu = os.path.join(out_dir, 'bc3.cu'); open(cu, 'w').write(prelude + gen_madc.header() + s)
-extra = sys.argv[1:] or ['-DBC3_MADC']
+cu = os.path.join(out_dir, 'bc3.cu'); import gen_eo
+gen_eo.test(500)
+eo = gen_eo.header() + gen_eo.fused_header() + '#ifdef BC3_EO\n#define sqrw4 eo_sqrw4\n#define mulw4 eo_mulw4\n#define redw4 eo_redw4\n#define redw4_secp eo_redw4_secp\n#endif\n'
+open(cu, 'w').write(prelude + gen_madc.header() + eo + s)
+# BC3_EO / BC3_EOF: the even/odd multiply-add arithmetic of gen_eo.py (measured on an RTX 5060 Ti: 573 -> 720 kH/s)
+extra = sys.argv[1:] or ['-DBC3_MADC', '-DBC3_EO', '-DBC3_EOF']
 suffix = os.environ.get('PTX_SUFFIX', '')
 # Two builds with the table sizes compiled in (about 2% faster than reading them from the tables):
 # 16-bit tables for cards with 3 GB or more, 12-bit ones for smaller cards. -DWINDOW_FROM_TABLE instead
 # makes one build that takes any size, for experiments (the host always writes the sizes into the tables).
-for window in (16, 12):
-    ptx = os.path.join(out_dir, 'bc3_w%d%s.ptx' % (window, suffix))
+# WINDOWS (default "16,12"): curve table widths to build; "20s" is a 20-bit table of signed digits
+for wspec in os.environ.get('WINDOWS', '16,12,20s').split(','):
+    signed = wspec.endswith('s'); window = int(wspec.rstrip('s'))
+    ptx = os.path.join(out_dir, 'bc3_w%s%s.ptx' % (wspec, suffix))
     cmd = ['clang', '-x', 'cuda', '-nocudainc', '-nocudalib', '--cuda-device-only', '--cuda-gpu-arch=sm_61', '-O3', '-S',
            os.environ.get('POW', '-DPOW_LOOP'), os.environ.get('INV', '-DSAFEGCD30_INV'),
-           '-DEC_WINDOW=%d' % window, '-DFP_WINDOW=%d' % window] + extra + ['-o', ptx, cu]
+           '-DEC_WINDOW=%d' % window, '-DFP_WINDOW=%d' % min(window, 16)] + (['-DEC_SIGNED'] if signed else []) + extra + ['-o', ptx, cu]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode: print(r.stderr[:3000]); sys.exit(1)
     t = open(ptx).read()

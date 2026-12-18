@@ -208,8 +208,12 @@ static inline void m_mul_lazy(u64 *r, const u64 *a, const u64 *b, u64 C, int L)
 {
     u64 t[8];
     if (L == 4) {
+#ifdef BC3_EOF
+        if (C <= 0xffffffffUL) eo_mul_red(r, a, b, (uint)C); else eo_mul_red_secp(r, a, b);
+#else
         mulw4(t, a, b);
         if (C <= 0xffffffffUL) redw4(r, t, (uint)C); else redw4_secp(r, t);
+#endif
     } else if (L == 2) { mulw2(t, a, b); redw2(r, t, (uint)C); }
     else { mulw1(t, a, b); redw1(r, t, (uint)C); }
 }
@@ -217,8 +221,12 @@ static inline void m_sqr_lazy(u64 *r, const u64 *a, u64 C, int L)
 {
     u64 t[8];
     if (L == 4) {
+#ifdef BC3_EOF
+        if (C <= 0xffffffffUL) eo_sqr_red(r, a, (uint)C); else eo_sqr_red_secp(r, a);
+#else
         sqrw4(t, a);
         if (C <= 0xffffffffUL) redw4(r, t, (uint)C); else redw4_secp(r, t);
+#endif
     } else if (L == 2) { sqrw2(t, a); redw2(r, t, (uint)C); }
     else { sqrw1(t, a); redw1(r, t, (uint)C); }
 }
@@ -719,8 +727,34 @@ static inline void m_addmod(u64 *r, const u64 *a, const u64 *b, u64 C, int L)
     w_copy(r, o, L);
 }
 // r = (a - b) mod m for a, b < m
+#if defined(BC3_CUDA) && defined(BC3_EOF)
+// r = a - b modulo 2^256 - C for any a, b below 2^256: one subtract-with-borrow chain on 32-bit words;
+// a borrow means 2^256 was added, which is C too many, so C comes off (and once more if that borrows)
+INLINE void m_submod4(u64 *r, const u64 *a, const u64 *b, u64 C)
+{
+    uint x[8], c0 = (uint)C, c1 = (uint)(C >> 32);
+    for (int i = 0; i < 4; i++) { x[2 * i] = (uint)a[i]; x[2 * i + 1] = (uint)(a[i] >> 32); }
+    uint y0 = (uint)b[0], y1 = (uint)(b[0] >> 32), y2 = (uint)b[1], y3 = (uint)(b[1] >> 32);
+    uint y4 = (uint)b[2], y5 = (uint)(b[2] >> 32), y6 = (uint)b[3], y7 = (uint)(b[3] >> 32);
+    asm("{\n\t.reg .u32 m, k0, k1;\n\t"
+        "sub.cc.u32 %0, %0, %8;\n\tsubc.cc.u32 %1, %1, %9;\n\tsubc.cc.u32 %2, %2, %10;\n\tsubc.cc.u32 %3, %3, %11;\n\t"
+        "subc.cc.u32 %4, %4, %12;\n\tsubc.cc.u32 %5, %5, %13;\n\tsubc.cc.u32 %6, %6, %14;\n\tsubc.cc.u32 %7, %7, %15;\n\t"
+        "subc.u32 m, 0, 0;\n\tand.b32 k0, m, %16;\n\tand.b32 k1, m, %17;\n\t"
+        "sub.cc.u32 %0, %0, k0;\n\tsubc.cc.u32 %1, %1, k1;\n\tsubc.cc.u32 %2, %2, 0;\n\tsubc.cc.u32 %3, %3, 0;\n\t"
+        "subc.cc.u32 %4, %4, 0;\n\tsubc.cc.u32 %5, %5, 0;\n\tsubc.cc.u32 %6, %6, 0;\n\tsubc.cc.u32 %7, %7, 0;\n\t"
+        "subc.u32 m, 0, 0;\n\tand.b32 k0, m, %16;\n\tand.b32 k1, m, %17;\n\t"
+        "sub.cc.u32 %0, %0, k0;\n\tsubc.cc.u32 %1, %1, k1;\n\tsubc.cc.u32 %2, %2, 0;\n\tsubc.cc.u32 %3, %3, 0;\n\t"
+        "subc.cc.u32 %4, %4, 0;\n\tsubc.cc.u32 %5, %5, 0;\n\tsubc.cc.u32 %6, %6, 0;\n\tsubc.u32 %7, %7, 0;\n\t}"
+        : "+r"(x[0]), "+r"(x[1]), "+r"(x[2]), "+r"(x[3]), "+r"(x[4]), "+r"(x[5]), "+r"(x[6]), "+r"(x[7])
+        : "r"(y0), "r"(y1), "r"(y2), "r"(y3), "r"(y4), "r"(y5), "r"(y6), "r"(y7), "r"(c0), "r"(c1));
+    for (int i = 0; i < 4; i++) r[i] = (u64)x[2 * i] | ((u64)x[2 * i + 1] << 32);
+}
+#endif
 static inline void m_submod(u64 *r, const u64 *a, const u64 *b, u64 C, int L)
 {
+#if defined(BC3_CUDA) && defined(BC3_EOF)
+    if (L == 4) { m_submod4(r, a, b, C); return; }
+#endif
     u64 o[4];
     u64 br = w_sub(o, a, b, L);
 #ifdef BC3_CUDA
@@ -832,7 +866,6 @@ static inline void ec_mul_jac(u64 *X, u64 *Y, u64 *Z, const u64 *scalar, int cur
         Z[0] = 1;
         return;
     }
-    int have = 0;
 #ifdef WINDOW_FROM_TABLE
     const int ecw = (int)ectab[-1];
 #else
@@ -840,6 +873,134 @@ static inline void ec_mul_jac(u64 *X, u64 *Y, u64 *Z, const u64 *scalar, int cur
 #endif
     const int digits = (256 + ecw - 1) / ecw;
     const u64 entries = (1UL << ecw) - 1;
+#if defined(EC_SIGNED)
+    // signed digits: each EC_WINDOW-bit digit is taken from -2^(w-1)+1 .. 2^(w-1) (a digit above half
+    // borrows 2^w from the next one), so the table holds only 1..2^(w-1) times each row's base and a
+    // negative digit uses the point with y negated: half the memory of an unsigned table of that width
+    const u64 half = 1UL << (ecw - 1);
+    const u64 sent = half;   // entries per row
+    u64 carry = 0;
+    int have = 0;
+    NOUNROLL
+    for (int d = 0; d < digits; d++) {
+        int pos = d * ecw, limb = pos / 64, sh = pos % 64;
+        u64 b = 0;
+        if (limb < 4) {
+            b = k[limb] >> sh;
+            if (sh && limb + 1 < 4) b |= k[limb + 1] << (64 - sh);
+        }
+        b = (b & ((1UL << ecw) - 1)) + carry;
+        int neg = b > half;
+        carry = (u64)neg;
+        if (neg) b = (1UL << ecw) - b;
+        if (!b) continue;
+        __global const u64 *p = ectab + (((ulong)curve * digits + d) * sent + (b - 1)) * 8;
+        u64 x2[4], y2[4];
+        for (int i = 0; i < 4; i++) { x2[i] = p[i]; y2[i] = p[4 + i]; }
+        if (neg) {
+            // y -> p - y (y is below p and not zero)
+            u64 z[4] = {0, 0, 0, 0};
+            m_submod(y2, z, y2, C_SECP, 4);
+        }
+        if (!have) {
+            w_copy(X, x2, 4); w_copy(Y, y2, 4); w_zero(Z, 4); Z[0] = 1;
+            have = 1;
+            continue;
+        }
+        u64 zz[4], u2[4], s2[4], h[4], hh[4], hhh[4], rr[4], v[4], t[4];
+        SQR_LAZY(zz, Z, C_SECP, 4);
+        MUL_LAZY(u2, x2, zz, C_SECP, 4);
+        MUL_LAZY(s2, y2, Z, C_SECP, 4);
+        MUL_LAZY(s2, s2, zz, C_SECP, 4);
+        m_submod(h, u2, X, C_SECP, 4);
+        SQR_LAZY(hh, h, C_SECP, 4);
+        MUL_LAZY(hhh, h, hh, C_SECP, 4);
+        m_submod(rr, s2, Y, C_SECP, 4);
+        MUL_LAZY(v, X, hh, C_SECP, 4);
+        SQR_LAZY(t, rr, C_SECP, 4);
+        m_submod(t, t, hhh, C_SECP, 4);
+        m_submod(t, t, v, C_SECP, 4);
+        m_submod(t, t, v, C_SECP, 4);          // X3
+        u64 y3[4];
+        m_submod(y3, v, t, C_SECP, 4);
+        MUL_LAZY(y3, y3, rr, C_SECP, 4);
+        MUL_LAZY(hhh, hhh, Y, C_SECP, 4);
+        m_submod(y3, y3, hhh, C_SECP, 4);
+        MUL_LAZY(Z, Z, h, C_SECP, 4);
+        w_copy(X, t, 4);
+        w_copy(Y, y3, 4);
+    }
+}
+#elif defined(EC_PREFETCH)
+    // software pipelining: the next table point is requested before the current one is added, so the
+    // memory read overlaps the arithmetic instead of stalling it
+    int d = 0;
+    u64 b = 0;
+    for (; d < digits; d++) {
+        int pos = d * ecw, limb = pos / 64, sh = pos % 64;
+        b = k[limb] >> sh;
+        if (sh && limb + 1 < 4) b |= k[limb + 1] << (64 - sh);
+        b &= entries;
+        if (b) break;
+    }
+    __global const u64 *p = ectab + (((ulong)curve * digits + d) * entries + (b - 1)) * 8;
+    for (int i = 0; i < 4; i++) { X[i] = p[i]; Y[i] = p[4 + i]; }
+    w_zero(Z, 4); Z[0] = 1;
+    u64 nx[4], ny[4];
+    int more = 0;
+    for (d++; d < digits; d++) {
+        int pos = d * ecw, limb = pos / 64, sh = pos % 64;
+        b = k[limb] >> sh;
+        if (sh && limb + 1 < 4) b |= k[limb + 1] << (64 - sh);
+        b &= entries;
+        if (b) { more = 1; break; }
+    }
+    if (more) {
+        p = ectab + (((ulong)curve * digits + d) * entries + (b - 1)) * 8;
+        for (int i = 0; i < 4; i++) { nx[i] = p[i]; ny[i] = p[4 + i]; }
+    }
+    NOUNROLL
+    while (more) {
+        u64 x2[4], y2[4];
+        w_copy(x2, nx, 4); w_copy(y2, ny, 4);
+        more = 0;
+        for (d++; d < digits; d++) {
+            int pos = d * ecw, limb = pos / 64, sh = pos % 64;
+            b = k[limb] >> sh;
+            if (sh && limb + 1 < 4) b |= k[limb + 1] << (64 - sh);
+            b &= entries;
+            if (b) { more = 1; break; }
+        }
+        if (more) {
+            p = ectab + (((ulong)curve * digits + d) * entries + (b - 1)) * 8;
+            for (int i = 0; i < 4; i++) { nx[i] = p[i]; ny[i] = p[4 + i]; }
+        }
+        u64 zz[4], u2[4], s2[4], h[4], hh[4], hhh[4], rr[4], v[4], t[4];
+        SQR_LAZY(zz, Z, C_SECP, 4);
+        MUL_LAZY(u2, x2, zz, C_SECP, 4);
+        MUL_LAZY(s2, y2, Z, C_SECP, 4);
+        MUL_LAZY(s2, s2, zz, C_SECP, 4);
+        m_submod(h, u2, X, C_SECP, 4);
+        SQR_LAZY(hh, h, C_SECP, 4);
+        MUL_LAZY(hhh, h, hh, C_SECP, 4);
+        m_submod(rr, s2, Y, C_SECP, 4);
+        MUL_LAZY(v, X, hh, C_SECP, 4);
+        SQR_LAZY(t, rr, C_SECP, 4);
+        m_submod(t, t, hhh, C_SECP, 4);
+        m_submod(t, t, v, C_SECP, 4);
+        m_submod(t, t, v, C_SECP, 4);          // X3
+        u64 y3[4];
+        m_submod(y3, v, t, C_SECP, 4);
+        MUL_LAZY(y3, y3, rr, C_SECP, 4);
+        MUL_LAZY(hhh, hhh, Y, C_SECP, 4);
+        m_submod(y3, y3, hhh, C_SECP, 4);
+        MUL_LAZY(Z, Z, h, C_SECP, 4);
+        w_copy(X, t, 4);
+        w_copy(Y, y3, 4);
+    }
+}
+#else
+    int have = 0;
     NOUNROLL
     for (int d = 0; d < digits; d++) {
         int pos = d * ecw, limb = pos / 64, sh = pos % 64;
@@ -880,6 +1041,7 @@ static inline void ec_mul_jac(u64 *X, u64 *Y, u64 *Z, const u64 *scalar, int cur
         w_copy(Y, y3, 4);
     }
 }
+#endif
 // affine coordinates of four Jacobian points with one field inversion (Montgomery's trick)
 static inline void ec_affine4(u64 X[4][4], u64 Y[4][4], u64 Z[4][4])
 {
@@ -942,12 +1104,39 @@ static inline void m_pow_sched(u64 *r, const u64 *a, __constant uchar *sched, in
     m_norm(acc, C, L);
     w_copy(r, acc, L);
 }
+// two independent powers with the same exponent in lockstep: the card works on one while the other's
+// multiply is still in flight (-DPOW_PAIR)
+static inline void m_pow_sched2(u64 *r1, u64 *r2, const u64 *a, const u64 *b, __constant uchar *sched, int n, int entries, u64 C, int L)
+{
+    u64 ta[16][4], tb2[16][4], a2[4], b2[4], acc[4], bcc[4];
+    w_copy(ta[0], a, L); w_copy(tb2[0], b, L);
+    SQR_LAZY(a2, ta[0], C, L); SQR_LAZY(b2, tb2[0], C, L);
+    NOUNROLL
+    for (int i = 1; i < entries; i++) { MUL_LAZY(ta[i], ta[i - 1], a2, C, L); MUL_LAZY(tb2[i], tb2[i - 1], b2, C, L); }
+    w_copy(acc, ta[sched[1]], L); w_copy(bcc, tb2[sched[1]], L);
+    NOUNROLL
+    for (int k = 1; k < n; k++) {
+        int ns = sched[2 * k], ix = sched[2 * k + 1];
+        NOUNROLL
+        for (int q = 0; q < ns; q++) { SQR_LAZY(acc, acc, C, L); SQR_LAZY(bcc, bcc, C, L); }
+        if (ix != 255) { MUL_LAZY(acc, acc, ta[ix], C, L); MUL_LAZY(bcc, bcc, tb2[ix], C, L); }
+    }
+    m_norm(acc, C, L); m_norm(bcc, C, L);
+    w_copy(r1, acc, L); w_copy(r2, bcc, L);
+}
+static void pow2_s64(u64 *r1, u64 *r2, const u64 *a, const u64 *b) { m_pow_sched2(r1, r2, a, b, POW_SCHED64, POW_SCHED64_N, POW_SCHED64_T, C_M64, 1); }
+static void pow2_s128(u64 *r1, u64 *r2, const u64 *a, const u64 *b) { m_pow_sched2(r1, r2, a, b, POW_SCHED128, POW_SCHED128_N, POW_SCHED128_T, C_M128, 2); }
+static void pow2_s256(u64 *r1, u64 *r2, const u64 *a, const u64 *b) { m_pow_sched2(r1, r2, a, b, POW_SCHED256, POW_SCHED256_N, POW_SCHED256_T, C_M256, 4); }
 static void pow_s64(u64 *r, const u64 *a) { m_pow_sched(r, a, POW_SCHED64, POW_SCHED64_N, POW_SCHED64_T, C_M64, 1); }
 static void pow_s128(u64 *r, const u64 *a) { m_pow_sched(r, a, POW_SCHED128, POW_SCHED128_N, POW_SCHED128_T, C_M128, 2); }
 static void pow_s256(u64 *r, const u64 *a) { m_pow_sched(r, a, POW_SCHED256, POW_SCHED256_N, POW_SCHED256_T, C_M256, 4); }
 #define POW_E64(r, a) pow_s64(r, a)
 #define POW_E128(r, a) pow_s128(r, a)
+#if defined(PROF_NO_EXP256)
+#define POW_E256(r, a) do { w_copy(r, a, 4); (r)[0] ^= 0x9e3779b97f4a7c15UL; } while (0)
+#else
 #define POW_E256(r, a) pow_s256(r, a)
+#endif
 #elif defined(POW_GEN)
 #define POW_E64(r, a) pow_e64(r, a)
 #define POW_E128(r, a) pow_e128(r, a)
@@ -1005,8 +1194,14 @@ static void bc3_mix512(const uchar *in, uchar *out, __global const u64 *pow64, _
     // 32 rounds on 64-bit words
     for (int i = 0; i < 32; i++) {
         u64 t, u, p1, p2, d1, d2, d3, d4, pw;
+#if defined(PROF_NO_P64)
+        f_sig0(&t, &c2, 1); p1 = t ^ c1; f_sig1(&t, &c4, 1); p2 = t ^ c3;
+#elif defined(POW_PAIR) && defined(POW_LOOP)
+        { u64 t2; f_sig0(&t, &c2, 1); t ^= c1; f_sig1(&t2, &c4, 1); t2 ^= c3; pow2_s64(&p1, &p2, &t, &t2); }
+#else
         f_sig0(&t, &c2, 1); t ^= c1; POW_E64(&p1, &t);
         f_sig1(&t, &c4, 1); t ^= c3; POW_E64(&p2, &t);
+#endif
         d1 = p1 + rotate(c6, (u64)57) + rotate(c5, (u64)13);
         d2 = p2 + (c7 ^ (c5 & (c6 ^ c7))) + ((c1 & c4) | (c8 & (c1 | c4)));
         f_Sig0(&t, &c7, 1); d3 = c8 + t + ROUND64[i];
@@ -1027,8 +1222,14 @@ static void bc3_mix512(const uchar *in, uchar *out, __global const u64 *pow64, _
     u64 f1[2] = {c5, c1}, f2[2] = {c6, c2}, f3[2] = {c7, c3}, f4[2] = {c8, c4};
     for (int i = 0; i < 16; i++) {
         u64 t[2], u[2], a[2], b[2], c[2], d[2], n1[2], n2[2], n3[2], n4[2];
+#if defined(PROF_NO_P128)
+        f_beta(t, f3, 2); w_xor(a, t, f1, 2); f_beta(t, f4, 2); w_xor(b, t, f2, 2);
+#elif defined(POW_PAIR) && defined(POW_LOOP)
+        { u64 t2[2]; f_beta(t, f3, 2); w_xor(t, t, f1, 2); f_beta(t2, f4, 2); w_xor(t2, t2, f2, 2); pow2_s128(a, b, t, t2); }
+#else
         f_beta(t, f3, 2); w_xor(t, t, f1, 2); POW_E128(a, t);
         f_beta(t, f4, 2); w_xor(t, t, f2, 2); POW_E128(b, t);
+#endif
         w_xor(t, f2, f4, 2); f_sig0(u, t, 2); ADD(a, u, 2); f_ch(u, f2, f3, f4, 2); ADD(a, u, 2);
         w_xor(t, f1, f3, 2); f_sig1(u, t, 2); ADD(b, u, 2); f_maj(u, f1, f2, f3, 2); ADD(b, u, 2);
         w_not(n1, f1, 2); w_not(n2, f2, 2); w_not(n3, f3, 2); w_not(n4, f4, 2);
@@ -1048,12 +1249,24 @@ static void bc3_mix512(const uchar *in, uchar *out, __global const u64 *pow64, _
     for (int i = 0; i < 16; i++) {
         u64 t[4], u[4], j1[4], j2[4], j3[4], j4[4], q1[4], q2[4];
         u64 j5[4], j6[4], j7[4], j8[4], j9[4], j10[4], j11[4], j12[4];
+#if defined(POW_PAIR) && defined(POW_LOOP) && !defined(PROF_NO_EXP256)
+        {
+            u64 t2[4];
+            w_rol(t, h1, 11, 4); w_xor(t, t, h2, 4);
+            w_not(t2, h2, 4); f_beta(u, t2, 4); w_xor(t2, u, h1, 4);
+            pow2_s256(j1, j2, t, t2);
+        }
+        w_xor(t, h1, h2, 4); f_beta(u, t, 4); ADD(j1, u, 4);
+        f_gamma(u, h1, h2, 4); ADD(j2, u, 4);
+        pow2_s256(q1, q2, j1, j2);
+#else
         w_rol(t, h1, 11, 4); w_xor(t, t, h2, 4); POW_E256(j1, t);
         w_xor(t, h1, h2, 4); f_beta(u, t, 4); ADD(j1, u, 4);
         w_not(t, h2, 4); f_beta(u, t, 4); w_xor(t, u, h1, 4); POW_E256(j2, t);
         f_gamma(u, h1, h2, 4); ADD(j2, u, 4);
         POW_E256(q1, j1);
         POW_E256(q2, j2);
+#endif
         f_gamma(j3, j1, j2, 4); ADD(j3, q1, 4);
         for (int k = 0; k < 4; k++) u[k] = ROUND256[i][k];
         ADD(j3, u, 4);
@@ -1061,11 +1274,19 @@ static void bc3_mix512(const uchar *in, uchar *out, __global const u64 *pow64, _
         f_ch(u, j1, j2, j3, 4); ADD(j4, u, 4);
         {
             u64 PX[4][4], PY[4][4], PZ[4][4];
+#if defined(PROF_NO_EC)
+            for (int k = 0; k < 4; k++) { w_copy(PX[k], h1, 4); w_copy(PY[k], j3, 4); PX[k][0] ^= k; }
+#else
             ec_mul_jac(PX[0], PY[0], PZ[0], h1, 0, ectab);
             ec_mul_jac(PX[1], PY[1], PZ[1], h2, 1, ectab);
             ec_mul_jac(PX[2], PY[2], PZ[2], j1, 2, ectab);
             ec_mul_jac(PX[3], PY[3], PZ[3], j3, 3, ectab);
+#if defined(PROF_NO_AFFINE)
+            for (int k = 0; k < 4; k++) PX[k][0] ^= PZ[k][0];
+#else
             ec_affine4(PX, PY, PZ);
+#endif
+#endif
             w_copy(j5, PX[0], 4); w_copy(j6, PY[0], 4); w_copy(j7, PX[1], 4); w_copy(j8, PY[1], 4);
             w_copy(j9, PX[2], 4); w_copy(j10, PY[2], 4); w_copy(j11, PX[3], 4); w_copy(j12, PY[3], 4);
         }
@@ -1092,12 +1313,19 @@ static void bc3_mix512(const uchar *in, uchar *out, __global const u64 *pow64, _
     for (int i = 0; i < 64; i++) {
         u64 t[4], u[4], k1[4], k2[4], k3[4], fc[4];
         for (int k = 0; k < 4; k++) fc[k] = FINAL256[i][k];
+#if defined(PROF_NO_FP256)
+        w_copy(k1, u1, 4); k1[0] ^= 5; f_beta(u, u2, 4); ADD(k1, u, 4);
+        w_copy(k2, u2, 4); k2[1] ^= 3; f_gamma(u, u1, u2, 4); ADD(k2, u, 4);
+#else
         m_fixed_power256(k1, u1, pow256, C_F256); f_beta(u, u2, 4); ADD(k1, u, 4);
         m_fixed_power256(k2, u2, pow256, C_F256); f_gamma(u, u1, u2, 4); ADD(k2, u, 4);
+#endif
         f_ch(u, k1, u2, u1, 4); ADD(k2, u, 4);
         // inverse of k2 modulo F256 (0 stays 0): k2 ^ (p - 2)
         w_copy(t, k2, 4); m_norm(t, C_F256, 4);
-#if defined(SAFEGCD30_INV)
+#if defined(PROF_NO_INV)
+        w_copy(k3, t, 4);
+#elif defined(SAFEGCD30_INV)
         m_inv_sg30(k3, t, -(int)C_F256, 0, MINV30_F256);
 #elif defined(SAFEGCD_INV)
         m_inv_sg(k3, t, C_F256, MINV62_F256);
