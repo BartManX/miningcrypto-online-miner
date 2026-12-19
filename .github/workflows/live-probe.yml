@@ -8,20 +8,12 @@ on:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Toolchain
-        run: cargo --version && cmake --version
       - name: Build
-        run: cargo build --release --bin mhminer --example live_probe 2>&1 | grep -v -E 'Downloading|Downloaded|Compiling|Fresh|Updating|Locking|Adding' | tail -n 30
-      - name: Raw handshake probe
-        run: python3 tools/live_probe.py 2>&1 | tail -n 80
-      - name: Run miner ksh
-        run: timeout 100 ./target/release/mhminer --coin ksh --wallet SecQS9bTbCTqyB6i857X77VZmJvkYmTKfo --worker live1 -t 2 2>&1 | tail -n 60 || true
-      - name: Run miner obd
-        run: timeout 100 ./target/release/mhminer --coin obd --wallet MRDZdjiiMrSTLYHaocnNoUxLakaVHm9FA6 --worker live1 -t 2 2>&1 | tail -n 60 || true
-      - name: Run miner fuc
-        run: timeout 150 ./target/release/mhminer --coin fuc --wallet fuc1qnt4kydw9hdlkpe243fxja4tuehhfvnyalxq0wc --worker live1 -t 2 2>&1 | tail -n 60 || true
+        run: cargo build --release --bin mhminer --example live_probe 2>&1 | grep -v -E 'Downloading|Downloaded|Compiling|Fresh|Updating|Locking|Adding' | tail -n 20
       - name: Nember and KPOW probe
-        run: timeout 180 ./target/release/examples/live_probe 2>&1 | tail -n 60 || true
+        run: timeout 180 ./target/release/examples/live_probe 2>&1 | tail -n 80 || true
+      - name: KSH multiplier diagnostic
+        run: MH_DIAG_SHARES=1 MH_KORSH_MULT=1e12 timeout 20 ./target/release/mhminer --coin ksh --wallet SecQS9bTbCTqyB6i857X77VZmJvkYmTKfo --worker live1 -t 1 2>&1 | tail -n 80 || true
