@@ -1,12 +1,12 @@
-# Miners Haven Miner
+# MiningCrypto Online Miner
 
-One miner for CPU and GPU coins, made for [theminershaven.org](https://theminershaven.org) and written in Rust.
-Windows desktop app plus the `mhminer` command line for Windows and Linux.
+One miner for CPU and GPU coins, made for [miningcrypto.online](https://miningcrypto.online) and written in Rust.
+Windows desktop app plus the `mcominer` command line for Windows and Linux.
 
-**0% dev fee on Miners Haven pools.**
+**0% dev fee on MiningCrypto Online pools.**
 
-[Download the latest release](https://github.com/minershaven/miners-haven-miner/releases/latest) ·
-[Website](https://theminershaven.org) · [Discord](https://discord.gg/qwyVDDS9J)
+[Download the latest release](https://github.com/BartManX/miningcrypto-online-miner/releases/latest) ·
+[Website](https://miningcrypto.online) · [Discord](https://discord.gg/BvaXAuSDkm)
 
 ## Coins
 
@@ -26,20 +26,20 @@ Windows desktop app plus the `mhminer` command line for Windows and Linux.
 | Ethereum Classic (ETC) | Etchash | GPU with 6 GB or more |
 | Mercatura (MCA) | MercaHash V2 | GPU (16 MB of graphics memory per hash in flight) and CPU |
 
-DigiByte Skein and Qubit (GPU) are still in the miner for other pools; Miners Haven no longer runs those two pools.
+DigiByte Skein and Qubit (GPU) are still in the miner for other pools; MiningCrypto Online no longer runs those two pools.
 
 GPU coins need the normal NVIDIA or AMD graphics driver (it includes OpenCL).
 
 ## Dev fee
 
-- Miners Haven pools: **none**.
+- MiningCrypto Online pools: **none**.
 - Any other pool: 1.5% of the time (90 seconds in every 100 minutes, the first after 15 minutes).
   The log shows when the dev fee starts and ends, and shares found in that time are not counted in your totals.
 
 ## Features
 
 - Desktop app: pick a coin, paste your wallet, press Start. Settings are remembered.
-- Picks the right Miners Haven pool and port for you; SOLO or PPLNS.
+- Picks the right MiningCrypto Online pool and port for you; SOLO or PPLNS.
 - Region: auto (fastest), US (St. Louis) or EU (Germany), with the other server as backup.
 - Per-GPU speed, temperature, fan and power, plus the processor temperature.
 - Huge pages for RandomX and RandomNorth (about 10-20% faster).
