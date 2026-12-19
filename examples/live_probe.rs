@@ -56,10 +56,11 @@ fn wait_reply(name: &str, rx: &mpsc::Receiver<PoolMsg>, secs: u64) -> bool {
             return false;
         }
         match rx.recv_timeout(left) {
-            Ok(PoolMsg::Ev(e)) => {
+            Ok(PoolMsg::Ev(e @ Event::Accepted)) | Ok(PoolMsg::Ev(e @ Event::Rejected(_))) => {
                 println!("[{name}] submit reply: {}", ev(e));
                 return true;
             }
+            Ok(PoolMsg::Ev(e)) => println!("[{name}] event: {}", ev(e)),
             Ok(PoolMsg::Job(_)) => {}
             Err(_) => {
                 println!("[{name}] no reply to submit in {secs}s");

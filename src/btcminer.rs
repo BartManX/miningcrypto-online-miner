@@ -5,7 +5,7 @@
 use crate::btcstratum::{hash_difficulty, parse_notify, short_diff, Client, Msg, Work};
 use crate::engine::{spawn_meter, Algo, Backend, Config, Log, Stats};
 use crate::yespower::{self, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
@@ -120,16 +120,15 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
 }
 
 /// Blinkhash counts shares of these algorithms with a multiplier on the Bitcoin difficulty:
-/// MinotaurX is 2^12 (scripts/main/algorithms.js in blinkhash-stratum).
+/// MinotaurX is 2^12 (scripts/main/algorithms.js in blinkhash-stratum), Yespower Korsh is 2^16
+/// (measured from the pool's low-difficulty-share reply on miningcrypto.online).
 fn share_multiplier(algo: Algo) -> f64 {
     match algo {
         Algo::MinotaurX => 4096.0,
-        Algo::YespowerKorsh => std::env::var("MH_KORSH_MULT").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0),
+        Algo::YespowerKorsh => 65536.0,
         _ => 1.0,
     }
 }
-
-static DIAG: AtomicUsize = AtomicUsize::new(0);
 
 fn worker(tid: usize, algo: Algo, sh: Arc<Shared>, client: Option<Client>, log: Log) {
     let Some(mut hasher) = HashState::new(algo) else {
@@ -158,15 +157,8 @@ fn worker(tid: usize, algo: Algo, sh: Arc<Shared>, client: Option<Client>, log: 
             for _ in 0..BATCH {
                 header[76..].copy_from_slice(&nonce.to_le_bytes());
                 if hasher.hash(&header, &mut out) && hash_difficulty(&out) * share_multiplier(algo) >= diff {
-                    let diag = std::env::var_os("MH_DIAG_SHARES").is_some();
-                    let n = if diag { DIAG.fetch_add(1, Ordering::SeqCst) } else { 0 };
-                    if !diag || n < 5 {
-                        if diag {
-                            eprintln!("DIAG algo={:?} local_diff={:.12e} pool_diff={:.12e} out={}", algo, hash_difficulty(&out), diff, hex::encode(out));
-                        }
-                        if let Some(c) = &client {
-                            c.submit(&work, &en2, nonce);
-                        }
+                    if let Some(c) = &client {
+                        c.submit(&work, &en2, nonce);
                     }
                 }
                 nonce = nonce.wrapping_add(1);
