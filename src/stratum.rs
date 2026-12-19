@@ -300,8 +300,8 @@ mod tests {
     fn pool_urls() {
         let p = parse_pool("stratum+ssl://pool.supportxmr.com:443").unwrap();
         assert!(p.tls && p.host == "pool.supportxmr.com" && p.port == 443);
-        let p = parse_pool("theminershaven.org:3141").unwrap();
-        assert!(!p.tls && p.port == 3141);
+        let p = parse_pool("de.miningcrypto.online:17371").unwrap();
+        assert!(!p.tls && p.port == 17371);
         let p = parse_pool("stratum+tcp://127.0.0.1:3333/").unwrap();
         assert!(!p.tls && p.host == "127.0.0.1");
         assert!(parse_pool("nohost").is_err());

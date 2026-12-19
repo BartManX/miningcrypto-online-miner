@@ -10,23 +10,28 @@ Windows desktop app plus the `mcominer` command line for Windows and Linux.
 
 ## Coins
 
-| Coin | Algorithm | Hardware |
-| --- | --- | --- |
-| Pearl (PRL) | Pearl | NVIDIA RTX 30-series or newer |
-| Quantus (QTC) | QPoW | GPU or CPU |
-| ABRS | KawPoW | GPU |
-| FiloPOW (FPOW) | KawPoW | GPU |
-| SealNet (SLNT) | KawPoW | GPU |
-| Firo (FIRO) | FiroPoW | GPU |
-| Zano (ZANO) | ProgPowZ | GPU |
-| QRL | RandomX | CPU |
-| TrueNorth (NORTH) | RandomNorth (RandomX v2) | CPU |
-| Ergo (ERG) | Autolykos2 | GPU with 8 GB or more |
-| Bitcoin Knots Cash (XBTC) | BLAKE2b | GPU (low-difficulty GPU port; BLAKE2b ASICs use the pool directly) |
-| Ethereum Classic (ETC) | Etchash | GPU with 6 GB or more |
-| Mercatura (MCA) | MercaHash V2 | GPU (16 MB of graphics memory per hash in flight) and CPU |
+Coins with a MiningCrypto Online pool:
 
-DigiByte Skein and Qubit (GPU) are still in the miner for other pools; MiningCrypto Online no longer runs those two pools.
+| Coin | Algorithm | Hardware | Pool |
+| --- | --- | --- | --- |
+| Aurora Borealis (ABRS) | KawPoW | GPU | Blinkhash: US, EU, AU |
+| FiloPOW (FPOW) | KawPoW | GPU | Blinkhash: US, EU, AU |
+| SealNet (SLNT) | KawPoW | GPU | Blinkhash: US, EU, AU |
+| BitQube (BTQ) | KawPoW | GPU | Blinkhash: US, EU, AU |
+| Frencoin (FREN) | KawPoW | GPU | Blinkhash: US, EU, AU |
+| Gaelium (GAEL) | KawPoW | GPU | Blinkhash: US, EU, AU |
+| Nember (NEMB) | EmberPow | GPU | Blinkhash: US, EU, AU |
+| KpowBIT (KPOW) | Ethash | GPU | Miningcore: global (pool.miningcrypto.online) |
+| ObiDoge (OBD) | MinotaurX | CPU | Blinkhash: US, EU, AU |
+| Korsh (KSH) | Yespower Korsh | CPU | Blinkhash: US, EU, AU |
+| NoxCoin (NXC) | RandomX | CPU | Miningcore: global (pool.miningcrypto.online) |
+| QWC | RandomX | CPU | Miningcore: global (pool.miningcrypto.online) |
+| Lajkto (LKCT) | RandomX | CPU | Miningcore: global (pool.miningcrypto.online) |
+| BITFUC (FUC) | BitfucRandomX | CPU | Miningcore: global (pool.miningcrypto.online) |
+
+The miner computes only these algorithms. Old algorithms that MiningCrypto Online pools do not support were removed.
+The pools also run Ghostrider (YERB), SHA-256d and the Korsh SHA-256d / X11 variants; this miner does not compute them yet.
+Ghostrider is not in this version: its hash needs 15 core hashes and six CryptoNight variants, which is a separate backend.
 
 GPU coins need the normal NVIDIA or AMD graphics driver (it includes OpenCL).
 
@@ -40,26 +45,28 @@ GPU coins need the normal NVIDIA or AMD graphics driver (it includes OpenCL).
 
 - Desktop app: pick a coin, paste your wallet, press Start. Settings are remembered.
 - Picks the right MiningCrypto Online pool and port for you; SOLO or PPLNS.
-- Region: auto (fastest), US (St. Louis) or EU (Germany), with the other server as backup.
+- Region: auto (fastest), US (us.miningcrypto.online) or EU (de.miningcrypto.online), with the other server as backup.
 - Per-GPU speed, temperature, fan and power, plus the processor temperature.
-- Huge pages for RandomX and RandomNorth (about 10-20% faster).
+- Huge pages for RandomX (about 10-20% faster).
 - Mines on other pools too: choose the algorithm and fill in pool, wallet and password.
 
 ## Command line
 
 ```
-mhminer --coin erg --wallet YOUR_ERGO_ADDRESS --worker rig1
-mhminer --coin qrl --wallet YOUR_ADDRESS --solo
-mhminer --coin prl --bench 20        # Pearl speed test, NVIDIA RTX
-mhminer --coin north --wallet YOUR_NORTH_ADDRESS --worker rig1
-mhminer --coin qrl --bench 20        # CPU speed test
-mhminer --coin erg --bench 20        # Ergo speed test (builds the table first)
-mhminer --coin xbtc --wallet YOUR_XBTC_ADDRESS --worker rig1
+mhminer --coin abrs --wallet YOUR_ABRS_ADDRESS --worker rig1
+mhminer --coin nxc --wallet YOUR_NXC_ADDRESS --worker rig1 --solo
+mhminer --coin ksh --wallet YOUR_KSH_ADDRESS --worker rig1
+mhminer --coin obd --wallet YOUR_OBD_ADDRESS --worker rig1
+mhminer --coin fuc --wallet YOUR_FUC_ADDRESS --worker rig1
+mhminer --coin abrs --bench 20        # KawPoW speed test
+mhminer --coin nemb --bench 20        # EmberPow speed test
+mhminer --coin nxc --bench 20         # RandomX CPU speed test
+mhminer --coin ksh --bench 20         # Yespower Korsh CPU speed test
 ```
 
 | Option | Meaning |
 | --- | --- |
-| `--coin X` | qrl, qtc, abrs, fpow, slnt, firo, zano, prl, erg, xbtc, north (dgb-skein, dgb-qubit with `--pool` only) |
+| `--coin X` | abrs, fpow, slnt, btq, fren, gael (KawPoW), nemb (EmberPow), kpow (Ethash), obd (MinotaurX), ksh (Yespower Korsh), nxc, qwc, lkct (RandomX), fuc (BitfucRandomX) |
 | `--solo` | mine SOLO instead of PPLNS |
 | `--region X` | auto, us or eu (default auto) |
 | `--large` | high-difficulty port for big rigs and rentals |
@@ -86,14 +93,12 @@ cargo build --release --target x86_64-pc-windows-gnu
 ```
 
 RandomX uses the official reference library by tevador (BSD-3-Clause) through the `randomx-rs` crate.
-The DigiByte Skein and Qubit hashes (CPU and OpenCL) are built from sphlib by Thomas Pornin, Projet RNRT SAPHIR (MIT).
-VerusHash 2.2 (Verus) is built from the Verus developers' code in native/verushash (MIT).
-BC3Hash (BitcoinIII) is built from the BitcoinIII node's own code in native/bc3hash, with the copy of libsecp256k1 it uses (both MIT).
-Its graphics-card kernel (kernels/bc3.cl) is our own, written from that code; tools/bc3gpu has the reference model and the tests that compare it with the node.
-Etchash (Ethereum Classic) is our own: the search kernel in src/gpu/kernel.rs and the CPU reference in src/gpu/etchash.rs, tested to give the same results as libetchash, the library the pool uses to check shares.
-MercaHash V2 (Mercatura) is ported from Mercatura Core's src/crypto/mercahash_v2.cpp (MIT): the CPU reference is src/mca.rs, tested against real mainnet block headers. The graphics-card kernel (kernels/mca.cl, generated by tools/gen_mca_kernel.py) is our own: one thread per hash for the fill and mix phases, and a group of 32 threads per hash for the bind phase, where 24 of them fetch the three source lines of 8 lines at once so the hash waits for memory once per 8 lines instead of 24 times.
-Equihash 144,5 (ExchangeCoin, EXCC) runs on NVIDIA cards with the ExchangeCoin project's own CUDA solver, from their miner (https://github.com/EXCCoin/gominer, GPLv3): the kernel sources are in tools/exccgpu/eqcuda1445 (built to kernels/excc_eq1445.ptx by tools/exccgpu/build.sh with clang), the host side in native/excceq and src/cuda/excc_gpu.rs.
-NVIDIA cards run the same kernel through CUDA (kernels/bc3_w16.ptx and bc3_w12.ptx, built by tools/bc3gpu/make_cuda.py with clang; the multi-word arithmetic is generated by tools/bc3gpu/gen_madc.py).
+BitfucRandomX uses the same library with the fixed BITFUC key `SHA256("BITFUC RandomX key v1")` over Bitcoin-style stratum.
+MinotaurX (ObiDoge) is built from the MIT code of AvianNetwork/minotaurx_hash (native/sph/minotaurx.c and sphlib by Thomas Pornin, Projet RNRT SAPHIR, MIT).
+Yespower Korsh and the MinotaurX Yespower leaf use the Yespower 1.0 code from Korsh Core (Openwall, BSD-2) in native/yespower; Korsh uses N=256, r=8 (Korsh Core's yespower-opt.c has the lowered limit for N=256).
+EmberPow (Nember) is KawPoW with the "NEMBER-EMBERPOW" padding, a seed chain starting at keccak256("Nember") and fixed epoch-192 DAG sizes; the CPU reference is in src/gpu/progpow.rs and is tested against the block-1 vector from the EmberPow specification.
+Ethash (KPOW) uses the search kernel in src/gpu/kernel.rs and the CPU reference in src/gpu/ethash.rs.
+The GPU kernels for KawPoW and EmberPow are in kernels/ (generated from src/gpu/kernel.rs).
 
 ## License
 

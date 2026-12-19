@@ -1,8 +1,8 @@
-//! Developer fee. Mining on a Miners Haven pool is free. On any other pool the miner spends
+//! Developer fee. Mining on a MiningCrypto Online pool is free. On any other pool the miner spends
 //! `FEE_PERCENT` of its time mining for the developer: on the same pool and coin when we have a
-//! wallet for that coin, otherwise on the Miners Haven pool for the same algorithm.
+//! wallet for that coin, otherwise on a MiningCrypto Online pool for the same algorithm.
 
-use crate::engine::{Algo, Config, HOST_EU, HOST_US, Log, Stats, coin};
+use crate::engine::{Algo, COINS, Config, DOMAIN, Log, Stats};
 use crate::stratum::parse_pool;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -16,29 +16,9 @@ const FEE_SECS: u64 = (CYCLE_SECS as f64 * FEE_PERCENT / 100.0) as u64;
 const FIRST_AFTER_SECS: u64 = 15 * 60;
 
 const QRL: &str = "Q01060085ef725491a30a63cdd9d3ae52cc11ef7f35dc8721779b7b4ce785b308986290edb56f5b";
-const QTC: &str = "qzqBDrirxC9y8AmPUx8CreWKhJ8mT8EGxYV7b4APHZBx138dk";
 const ABRS: &str = "APL5jSXm4vZdTfRaWK8KcNdMkeu6PCZvRm";
 const FPOW: &str = "FseVxFXB47UwCgH3gPdxGTNqmC9qsBYdzC";
 const RVN: &str = "RPNk54Fk17yCCgL29LUAxU2Fu4GUE3mPTb";
-const FIRO: &str = "aJeARzGqsmjL6v7vCcwkE9CXd5EqGxBnV1";
-/// the Miners Haven Evrmore pool's own wallet
-const EVR: &str = "EV9tvWhsi8xBJMdGJ2SRrz7cRuP1U15TJF";
-const PRL: &str = "prl1p452xtmqawkthddjpz55jdadkzykqf7pnlfwtwpcxdjmvuvd869hqcweyld";
-const DGB: &str = "DGiCzYeifUgssFvYrqCeB837F8qnNWinwJ";
-const ERG: &str = "9fUPRxJEzXGsNQDjT95NU9P2EZf4PXE3xFsE2SAzydMsKGKD6iM";
-const NORTH: &str = "north1za3mvf9qjy27xcw6u20vg0e60akt7g7xcmyh5p2ge6q936dv3mezqey0s07";
-const XBTC: &str = "15X1HLqR3b5YJSRGmPf2XdmDezi63mFzDn";
-/// Verus: the Miners Haven VRSC pool wallet
-pub(crate) const VRSC: &str = "RLQRnyRXCLF1yRJPjsCjLduNrcskU9LKFF";
-/// BitcoinIII: the Miners Haven BC3 pool wallet
-const BC3: &str = "bc1q00rnjdyeq5295x6uql5clnwd9ynck4m43724et";
-/// ExchangeCoin: the Miners Haven EXCC pool wallet
-const EXCC: &str = "22u3GQowUoyUQAA23TxucCkuhHDdkFVZqbA9";
-/// Mercatura: the Miners Haven MCA pool wallet
-const MCA: &str = "mca1zxu5nak8rkgl5g8yu7wu5fss2l2aj6d3xgq56kwfzmmvnuze3l49q29ex5w";
-/// Ethereum Classic: the Miners Haven ETC pool wallet
-const ETC: &str = "0xDF887190A220473Ea425a7C43dBbB0557FcDA87f";
-const ZANO: &str = "ZxC6oSspTSvh3LGMwKwSwjcrrMokfK1UwHyW9N2tBM9V7ynwYJ28aeJgdNUjUmeRfFQSWtVGPiyuKd7e9vzQJBiv2sgivyeeb";
 
 /// Where to connect and who to log in as.
 #[derive(Clone, Debug, PartialEq)]
@@ -88,7 +68,7 @@ impl Route {
 fn ours(pool: &str) -> bool {
     parse_pool(pool).map(|p| {
         let h = p.host.to_lowercase();
-        h == HOST_EU || h.ends_with(&format!(".{HOST_EU}"))
+        h == DOMAIN || h.ends_with(&format!(".{DOMAIN}"))
     }).unwrap_or(false)
 }
 
@@ -102,22 +82,9 @@ fn same_coin_wallet(algo: Algo, w: &str) -> Option<&'static str> {
     let base58_34 = |c: char| w.len() == 34 && w.starts_with(c);
     match algo {
         Algo::RandomX if w.starts_with('Q') && w.len() == 79 => Some(QRL),
-        Algo::QPow if w.starts_with("qz") => Some(QTC),
         Algo::KawPow if base58_34('R') => Some(RVN),
         Algo::KawPow if base58_34('A') => Some(ABRS),
         Algo::KawPow if base58_34('F') => Some(FPOW),
-        Algo::FiroPow if base58_34('a') => Some(FIRO),
-        Algo::EvrProgPow if base58_34('E') => Some(EVR),
-        Algo::ProgPowZ if w.starts_with("Zx") => Some(ZANO),
-        Algo::Pearl if w.starts_with("prl1") => Some(PRL),
-        Algo::Skein | Algo::Qubit if base58_34('D') || w.starts_with("dgb1") => Some(DGB),
-        Algo::Autolykos if w.starts_with('9') && w.len() == 51 => Some(ERG),
-        Algo::RandomNorth if w.starts_with("north1") => Some(NORTH),
-        Algo::VerusHash if base58_34('R') && !VRSC.is_empty() => Some(VRSC),
-        Algo::Bc3Hash if w.starts_with("bc1") || ((w.starts_with('1') || w.starts_with('3')) && (26..=35).contains(&w.len())) => Some(BC3),
-        Algo::Equihash1445 if w.starts_with("22") && w.len() == 35 => Some(EXCC),
-        Algo::Etchash if w.len() == 42 && w.starts_with("0x") => Some(ETC),
-        Algo::MercaHash if w.starts_with("mca1") => Some(MCA),
         _ => None,
     }
 }
@@ -132,39 +99,25 @@ pub fn plan(cfg: &Config) -> Option<Dest> {
         let login = if cfg.login.contains('.') { format!("{w}.mhfee") } else { w.to_string() };
         return Some(Dest { pools: cfg.pools.clone(), login, pass: cfg.pass.clone() });
     }
+    // No wallet for the user's coin: mine a MiningCrypto Online pool for the same algorithm.
+    // Only KawPoW has a developer wallet on a MiningCrypto Online pool (ABRS).
     let (id, w) = match cfg.algo {
-        Algo::RandomX => ("qrl", QRL),
-        Algo::QPow => ("qtc", QTC),
         Algo::KawPow => ("abrs", ABRS),
-        Algo::FiroPow => ("firo", FIRO),
-        Algo::EvrProgPow => ("evr", EVR),
-        Algo::ProgPowZ => ("zano", ZANO),
-        Algo::Pearl => ("prl", PRL),
-        Algo::Skein => ("dgb-skein", DGB),
-        Algo::Qubit => ("dgb-qubit", DGB),
-        Algo::Autolykos => ("erg", ERG),
-        Algo::Blake2b => ("xbtc", XBTC),
-        Algo::RandomNorth => ("north", NORTH),
-        Algo::VerusHash => ("vrsc", VRSC),
-        Algo::Bc3Hash => ("bc3", BC3),
-        Algo::Equihash1445 => ("excc", EXCC),
-        Algo::Etchash => ("etc", ETC),
-        Algo::MercaHash => ("mca", MCA),
-        // no developer wallet for Havenite yet: no fee on other Yespower pools
-        Algo::Yespower => ("havn-yespower", ""),
+        _ => return None,
     };
-    if w.is_empty() {
+    let c = COINS.iter().find(|c| c.id == id)?;
+    let pools = crate::engine::pool_list(c.id, false, false, crate::engine::Region::Eu, None);
+    if pools.is_empty() {
         return None;
     }
-    let port = coin(id).filter(|c| c.mh)?.port;
-    Some(Dest { pools: vec![format!("{HOST_EU}:{port}"), format!("{HOST_US}:{port}")], login: format!("{w}.mhfee"), pass: "x".into() })
+    Some(Dest { pools, login: format!("{w}.mhfee"), pass: "x".into() })
 }
 
 /// One line describing the fee for this configuration, for the log and the app.
 pub fn notice(cfg: &Config) -> String {
     match plan(cfg) {
-        None => "dev fee: none on Miners Haven pools".into(),
-        Some(_) => format!("dev fee: {FEE_PERCENT}% of mining time on other pools ({FEE_SECS} s in every {} min); none on Miners Haven pools", CYCLE_SECS / 60),
+        None => "dev fee: none on MiningCrypto Online pools".into(),
+        Some(_) => format!("dev fee: {FEE_PERCENT}% of mining time on other pools ({FEE_SECS} s in every {} min); none on MiningCrypto Online pools", CYCLE_SECS / 60),
     }
 }
 
@@ -225,9 +178,10 @@ mod tests {
 
     #[test]
     fn no_fee_on_our_pools() {
-        assert!(plan(&cfg(Algo::RandomX, "theminershaven.org:3141", "4abc")).is_none());
-        assert!(plan(&cfg(Algo::KawPow, "stratum+tcp://us.theminershaven.org:3081", "Gabc.rig")).is_none());
-        assert!(plan(&cfg(Algo::KawPow, "nottheminershaven.org:3081", "Gabc.rig")).is_some());
+        assert!(plan(&cfg(Algo::RandomX, "pool.miningcrypto.online:3075", "4abc")).is_none());
+        assert!(plan(&cfg(Algo::KawPow, "stratum+tcp://us.miningcrypto.online:17371", "Gabc.rig")).is_none());
+        assert!(plan(&cfg(Algo::KawPow, "de.miningcrypto.online:17371", "Gabc.rig")).is_none());
+        assert!(plan(&cfg(Algo::KawPow, "notminingcrypto.online:17371", "Gabc.rig")).is_some());
     }
 
     #[test]
@@ -236,18 +190,15 @@ mod tests {
         let d = plan(&cfg(Algo::KawPow, "stratum+tcp://rvn.2miners.com:6060", &user)).unwrap();
         assert_eq!(d.pools, vec!["stratum+tcp://rvn.2miners.com:6060".to_string()]);
         assert_eq!(d.login, format!("{RVN}.mhfee"));
-        let d = plan(&cfg(Algo::Autolykos, "erg.2miners.com:8888", &format!("9{}.rig", "x".repeat(50)))).unwrap();
-        assert_eq!(d.login, format!("{ERG}.mhfee"));
     }
 
     #[test]
     fn our_pool_when_the_coin_is_unknown() {
         let d = plan(&cfg(Algo::KawPow, "stratum+tcp://clore.example.com:1234", "clore1qxyz.rig")).unwrap();
-        assert_eq!(d.pools[0], "theminershaven.org:3161");
+        assert_eq!(d.pools[0], "de.miningcrypto.online:17371");
         assert_eq!(d.login, format!("{ABRS}.mhfee"));
-        // Monero on another pool: the fee slice mines QRL (also RandomX) on Miners Haven
-        let d = plan(&cfg(Algo::RandomX, "pool.supportxmr.com:443", &format!("4{}", "x".repeat(94)))).unwrap();
-        assert_eq!((d.pools[0].as_str(), d.login.as_str()), ("theminershaven.org:3181", format!("{QRL}.mhfee").as_str()));
+        // Monero on another pool: no developer RandomX wallet on MiningCrypto Online, so no fee
+        assert!(plan(&cfg(Algo::RandomX, "pool.supportxmr.com:443", &format!("4{}", "x".repeat(94)))).is_none());
     }
 
     #[test]

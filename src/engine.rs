@@ -1,5 +1,6 @@
 //! The mining engine shared by the command-line miner and the desktop app. It picks the backend for
-//! the coin's algorithm (RandomX, QPoW, ProgPoW family on the GPU) and keeps live stats.
+//! the coin's algorithm (RandomX, BitfucRandomX, KawPoW, EmberPow, Ethash, MinotaurX, Yespower
+//! Korsh) and keeps live stats.
 
 use crate::stratum::Event;
 use std::collections::VecDeque;
@@ -8,132 +9,115 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub const POOL_HOST: &str = "theminershaven.org";
+/// Domain of the MiningCrypto Online pools (any subdomain counts as ours).
+pub const DOMAIN: &str = "miningcrypto.online";
 
 /// Where log lines go (stdout for the CLI, the log panel for the app).
 pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Algo {
+    /// standard RandomX over Monero-style stratum (NXC, QWC, LKCT)
     RandomX,
-    QPow,
+    /// BITFUC (FUC): RandomX with the BITFUC key over Bitcoin-style stratum
+    BitfucRandomX,
+    /// KawPoW on the graphics card (ABRS, FPOW, SLNT, BTQ, FREN, GAEL)
     KawPow,
-    EvrProgPow,
-    FiroPow,
-    ProgPowZ,
-    /// Pearl proof of useful work (matrix multiplication)
-    Pearl,
-    /// DigiByte Skein: SHA-256 of Skein-512
-    Skein,
-    /// DigiByte Qubit: Luffa, CubeHash, SHAvite-3, SIMD, ECHO
-    Qubit,
-    /// Ergo: Autolykos v2 (memory-hard; the table is rebuilt every block)
-    Autolykos,
-    /// Bitcoin Knots Cash (XBTC): BLAKE2b header v2, Sia-style stratum
-    Blake2b,
-    /// TrueNorth (NORTH): RandomX v2 with TrueNorth's salt over Bitcoin-style stratum, CPU
-    RandomNorth,
-    /// Verus (VRSC): VerusHash 2.2 over Equihash-style stratum, CPU
-    VerusHash,
-    /// BitcoinIII (BC3): BC3Hash over Bitcoin-style stratum, graphics card and CPU
-    Bc3Hash,
-    /// ExchangeCoin (EXCC): Equihash (144,5) over the coin's Decred-style stratum, NVIDIA cards
-    Equihash1445,
-    /// Ethereum Classic (ETC): Etchash (ethash with 60000-block epochs), graphics card
-    Etchash,
-    /// Mercatura (MCA): MercaHash V2 (16 MiB scratchpad per hash), graphics cards and CPU
-    MercaHash,
-    /// Havenite (HAVN), CPU side: Yespower 1.0 (N=2048, r=32, "Havenite/Yespower/v1") over Bitcoin-style stratum
-    Yespower,
+    /// Nember (NEMB): KawPoW with Nember's padding and seed, graphics card
+    EmberPow,
+    /// Ethereum-style Ethash on the graphics card (KPOW)
+    Ethash,
+    /// ObiDoge (OBD): MinotaurX (16 sph hashes + Yespower), CPU
+    MinotaurX,
+    /// Korsh (KSH): Yespower 1.0 (N=256, r=8), CPU
+    YespowerKorsh,
 }
 
 impl Algo {
     pub fn name(self) -> &'static str {
         match self {
             Algo::RandomX => "RandomX",
-            Algo::QPow => "QPoW (Poseidon2)",
+            Algo::BitfucRandomX => "BitfucRandomX",
             Algo::KawPow => "KawPoW",
-            Algo::EvrProgPow => "EvrProgPoW",
-            Algo::FiroPow => "FiroPoW",
-            Algo::ProgPowZ => "ProgPowZ",
-            Algo::Pearl => "pearlhash",
-            Algo::Skein => "Skein",
-            Algo::Qubit => "Qubit",
-            Algo::Autolykos => "Autolykos2",
-            Algo::Blake2b => "BLAKE2b",
-            Algo::RandomNorth => "RandomNorth",
-            Algo::VerusHash => "VerusHash",
-            Algo::Bc3Hash => "BC3Hash",
-            Algo::Equihash1445 => "Equihash 144,5",
-            Algo::Etchash => "Etchash",
-            Algo::MercaHash => "MercaHash V2",
-            Algo::Yespower => "Yespower",
+            Algo::EmberPow => "EmberPow",
+            Algo::Ethash => "Ethash",
+            Algo::MinotaurX => "MinotaurX",
+            Algo::YespowerKorsh => "Yespower Korsh",
         }
     }
     /// GPU only (no CPU mining)
     pub fn gpu(self) -> bool {
-        matches!(self, Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Skein | Algo::Qubit | Algo::Autolykos | Algo::Blake2b | Algo::Equihash1445 | Algo::Etchash)
+        matches!(self, Algo::KawPow | Algo::EmberPow | Algo::Ethash)
     }
     /// can use graphics cards
     pub fn gpu_capable(self) -> bool {
-        self.gpu() || self == Algo::QPow || self == Algo::Pearl || self == Algo::Bc3Hash || self == Algo::MercaHash
+        self.gpu()
     }
 }
 
-/// A coin the Miners Haven pools run.
+/// Which pool software runs a coin's MiningCrypto Online pool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoolNet {
+    /// Blinkhash: US, EU and AU servers, PPLNS and SOLO ports, higher start difficulty on +1
+    Blinkhash,
+    /// Miningcore: one global server, one PPLNS port and one SOLO port
+    MiningCore,
+}
+
+/// A coin the pools run.
 #[derive(Clone, Copy, Debug)]
 pub struct Coin {
     pub id: &'static str,
     pub symbol: &'static str,
     pub name: &'static str,
     pub algo: Algo,
-    /// PPLNS port; SOLO is +10, the high-difficulty port +1
+    pub net: PoolNet,
+    /// PPLNS port (lowest difficulty); the "large" port is +1 on Blinkhash
     pub port: u16,
-    /// also running on the US server
+    /// SOLO port (0 = no SOLO pool, PPLNS is used)
+    pub solo_port: u16,
+    /// also running on the US server (Blinkhash coins)
     pub us: bool,
-    /// Miners Haven runs a pool for it (false: the algorithm is kept for other pools only)
-    pub mh: bool,
 }
 
 pub const COINS: &[Coin] = &[
-    Coin { id: "qrl", symbol: "QRL", name: "QRL", algo: Algo::RandomX, port: 3181, us: true, mh: true },
-    Coin { id: "qtc", symbol: "QTC", name: "Quantus", algo: Algo::QPow, port: 3101, us: true, mh: true },
-    Coin { id: "abrs", symbol: "ABRS", name: "Aurora Borealis", algo: Algo::KawPow, port: 3161, us: true, mh: true },
-    Coin { id: "fpow", symbol: "FPOW", name: "FiloPOW", algo: Algo::KawPow, port: 3361, us: true, mh: true },
-    Coin { id: "slnt", symbol: "SLNT", name: "SealNet", algo: Algo::KawPow, port: 3771, us: true, mh: true },
-    Coin { id: "firo", symbol: "FIRO", name: "Firo", algo: Algo::FiroPow, port: 3121, us: true, mh: true },
-    Coin { id: "evr", symbol: "EVR", name: "Evrmore", algo: Algo::EvrProgPow, port: 3381, us: true, mh: true },
-    Coin { id: "zano", symbol: "ZANO", name: "Zano", algo: Algo::ProgPowZ, port: 3061, us: true, mh: true },
-    Coin { id: "prl", symbol: "PRL", name: "Pearl", algo: Algo::Pearl, port: 3001, us: true, mh: true },
-    Coin { id: "dgb-skein", symbol: "DGB", name: "DigiByte (Skein)", algo: Algo::Skein, port: 3301, us: true, mh: false },
-    Coin { id: "dgb-qubit", symbol: "DGB", name: "DigiByte (Qubit)", algo: Algo::Qubit, port: 3321, us: true, mh: false },
-    Coin { id: "erg", symbol: "ERG", name: "Ergo", algo: Algo::Autolykos, port: 3141, us: true, mh: true },
-    Coin { id: "xbtc", symbol: "XBTC", name: "Bitcoin Knots Cash", algo: Algo::Blake2b, port: 3441, us: true, mh: true },
-    Coin { id: "north", symbol: "NORTH", name: "TrueNorth", algo: Algo::RandomNorth, port: 3321, us: true, mh: true },
-    Coin { id: "vrsc", symbol: "VRSC", name: "Verus", algo: Algo::VerusHash, port: 3531, us: true, mh: true },
-    Coin { id: "bc3", symbol: "BC3", name: "BitcoinIII", algo: Algo::Bc3Hash, port: 3611, us: true, mh: true },
-    Coin { id: "excc", symbol: "EXCC", name: "ExchangeCoin", algo: Algo::Equihash1445, port: 3631, us: true, mh: true },
-    Coin { id: "etc", symbol: "ETC", name: "Ethereum Classic", algo: Algo::Etchash, port: 3691, us: true, mh: true },
-    Coin { id: "mca", symbol: "MCA", name: "Mercatura", algo: Algo::MercaHash, port: 3711, us: true, mh: true },
-    // Havenite mines with two algorithms: KawPoW on graphics cards, Yespower on processors
-    Coin { id: "havn", symbol: "HAVN", name: "Havenite (KawPoW)", algo: Algo::KawPow, port: 3731, us: true, mh: true },
-    Coin { id: "havn-yespower", symbol: "HAVN", name: "Havenite (Yespower)", algo: Algo::Yespower, port: 3751, us: true, mh: true },
+    // Blinkhash pools (us / de / au.miningcrypto.online)
+    Coin { id: "abrs", symbol: "ABRS", name: "Aurora Borealis", algo: Algo::KawPow, net: PoolNet::Blinkhash, port: 17371, solo_port: 17381, us: true },
+    Coin { id: "fpow", symbol: "FPOW", name: "FiloPOW", algo: Algo::KawPow, net: PoolNet::Blinkhash, port: 7771, solo_port: 7773, us: true },
+    Coin { id: "slnt", symbol: "SLNT", name: "SealNet", algo: Algo::KawPow, net: PoolNet::Blinkhash, port: 18601, solo_port: 18611, us: true },
+    Coin { id: "btq", symbol: "BTQ", name: "BitQube", algo: Algo::KawPow, net: PoolNet::Blinkhash, port: 17501, solo_port: 17511, us: true },
+    Coin { id: "fren", symbol: "FREN", name: "Frencoin", algo: Algo::KawPow, net: PoolNet::Blinkhash, port: 4501, solo_port: 4601, us: true },
+    Coin { id: "gael", symbol: "GAEL", name: "Gaelium", algo: Algo::KawPow, net: PoolNet::Blinkhash, port: 13637, solo_port: 13651, us: true },
+    Coin { id: "nemb", symbol: "NEMB", name: "Nember", algo: Algo::EmberPow, net: PoolNet::Blinkhash, port: 17520, solo_port: 17525, us: true },
+    Coin { id: "obd", symbol: "OBD", name: "ObiDoge", algo: Algo::MinotaurX, net: PoolNet::Blinkhash, port: 8881, solo_port: 8883, us: true },
+    Coin { id: "ksh", symbol: "KSH", name: "Korsh", algo: Algo::YespowerKorsh, net: PoolNet::Blinkhash, port: 9781, solo_port: 9791, us: true },
+    // Miningcore pools (pool.miningcrypto.online)
+    Coin { id: "nxc", symbol: "NXC", name: "NoxCoin", algo: Algo::RandomX, net: PoolNet::MiningCore, port: 3075, solo_port: 3076, us: false },
+    Coin { id: "qwc", symbol: "QWC", name: "QWC", algo: Algo::RandomX, net: PoolNet::MiningCore, port: 3078, solo_port: 0, us: false },
+    Coin { id: "lkct", symbol: "LKCT", name: "Lajkto", algo: Algo::RandomX, net: PoolNet::MiningCore, port: 3093, solo_port: 3094, us: false },
+    Coin { id: "fuc", symbol: "FUC", name: "BITFUC", algo: Algo::BitfucRandomX, net: PoolNet::MiningCore, port: 3073, solo_port: 3077, us: false },
+    Coin { id: "kpow", symbol: "KPOW", name: "KpowBIT", algo: Algo::Ethash, net: PoolNet::MiningCore, port: 3091, solo_port: 0, us: false },
 ];
 
 pub fn coin(id: &str) -> Option<&'static Coin> {
     let id = id.to_lowercase();
-    COINS.iter().find(|c| c.id == id || c.symbol.eq_ignore_ascii_case(&id) || c.id.strip_prefix("dgb-") == Some(id.as_str()))
+    COINS.iter().find(|c| c.id == id || c.symbol.eq_ignore_ascii_case(&id) || c.name.eq_ignore_ascii_case(&id))
 }
 
-/// Miners Haven pool for a coin: PPLNS or SOLO, normal or "large / rental" port.
+/// Port on the coin's pool for PPLNS or SOLO, normal or "large / rental" difficulty.
+pub fn pool_port(c: &Coin, solo: bool, large: bool) -> u16 {
+    let base = if solo && c.solo_port != 0 { c.solo_port } else { c.port };
+    if large && c.net == PoolNet::Blinkhash { base + 1 } else { base }
+}
+
+/// MiningCrypto Online pool for a coin: PPLNS or SOLO, normal or "large / rental" port.
 pub fn default_pool(coin_id: &str, solo: bool, large: bool) -> Option<String> {
-    let c = coin(coin_id).filter(|c| c.mh)?;
-    // BLAKE2b pools keep their main port for ASICs; graphics cards get a low-difficulty port (+2)
-    let gpu_port = if c.algo == Algo::Blake2b && !large { 2 } else { 0 };
-    Some(format!("{POOL_HOST}:{}", c.port + if solo { 10 } else { 0 } + if large { 1 } else { 0 } + gpu_port))
+    let c = coin(coin_id)?;
+    let host = if c.net == PoolNet::MiningCore { HOST_GLOBAL } else { HOST_EU };
+    Some(format!("{host}:{}", pool_port(c, solo, large)))
 }
 
-/// Where to mine. Both servers share one database, so balances and stats are the same either way.
+/// Where to mine. All servers share one database, so balances and stats are the same either way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Region {
     /// whichever answers fastest
@@ -142,8 +126,10 @@ pub enum Region {
     Us,
 }
 
-pub const HOST_EU: &str = "theminershaven.org";
-pub const HOST_US: &str = "us.theminershaven.org";
+pub const HOST_EU: &str = "de.miningcrypto.online";
+pub const HOST_US: &str = "us.miningcrypto.online";
+pub const HOST_AU: &str = "au.miningcrypto.online";
+pub const HOST_GLOBAL: &str = "pool.miningcrypto.online";
 
 impl Region {
     pub fn parse(s: &str) -> Region {
@@ -163,8 +149,8 @@ impl Region {
     pub fn label(self) -> &'static str {
         match self {
             Region::Auto => "Auto (fastest)",
-            Region::Eu => "EU - Germany",
-            Region::Us => "US - St. Louis",
+            Region::Eu => "EU",
+            Region::Us => "US",
         }
     }
 }
@@ -179,25 +165,26 @@ pub fn ping(host: &str, port: u16) -> Option<u32> {
 }
 
 /// (EU ms, US ms) to this coin's pool port; None where it isn't reachable or doesn't run.
+/// Miningcore coins have one global server: its time is returned as the first value.
 pub fn ping_regions(coin_id: &str) -> (Option<u32>, Option<u32>) {
-    let Some(c) = coin(coin_id).filter(|c| c.mh) else { return (None, None) };
-    let us = if c.us { std::thread::spawn({ let p = c.port; move || ping(HOST_US, p) }) } else { std::thread::spawn(|| None) };
-    let eu = ping(HOST_EU, c.port);
+    let Some(c) = coin(coin_id) else { return (None, None) };
+    let p = pool_port(c, false, false);
+    if c.net == PoolNet::MiningCore {
+        return (ping(HOST_GLOBAL, p), None);
+    }
+    let us = if c.us { std::thread::spawn(move || ping(HOST_US, p)) } else { std::thread::spawn(|| None) };
+    let eu = ping(HOST_EU, p);
     (eu, us.join().unwrap_or(None))
 }
 
-/// Miners Haven pools to use, best first: the chosen location, then the other one as a backup.
+/// MiningCrypto Online pools to use, best first: the chosen location, then the other one as a backup.
 /// `pings` lets the caller pass measurements it already has (for Auto).
 pub fn pool_list(coin_id: &str, solo: bool, large: bool, region: Region, pings: Option<(Option<u32>, Option<u32>)>) -> Vec<String> {
-    let Some(c) = coin(coin_id).filter(|c| c.mh) else { return vec![] };
-    let solo_off = if solo { 10 } else { 0 };
-    let gpu_port = if c.algo == Algo::Blake2b && !large { 2 } else { 0 };
-    // BC3 on a graphics card is hundreds of times faster than on a processor: start on the port with
-    // the higher difficulty (the same one --large picks) instead of flooding the pool with small shares
-    let large = large || (c.algo == Algo::Bc3Hash && !crate::gpu::list_gpus().is_empty());
-    // EXCC: a card finds a difficulty-1 share every few hundredths of a second, so it starts on the higher port too
-    let large = large || c.algo == Algo::Equihash1445;
-    let port = c.port + solo_off + if large { 1 } else { 0 } + gpu_port;
+    let Some(c) = coin(coin_id) else { return vec![] };
+    let port = pool_port(c, solo, large);
+    if c.net == PoolNet::MiningCore {
+        return vec![format!("{HOST_GLOBAL}:{port}")];
+    }
     let eu = format!("{HOST_EU}:{port}");
     let us = format!("{HOST_US}:{port}");
     if !c.us {
@@ -213,26 +200,6 @@ pub fn pool_list(coin_id: &str, solo: bool, large: bool, region: Region, pings: 
         },
     };
     if us_first { vec![us, eu] } else { vec![eu, us] }
-}
-
-/// Pool id on theminershaven.org (for the stats page link).
-pub fn pool_id(coin_id: &str, solo: bool) -> String {
-    let c = coin(coin_id).map(|c| c.id).unwrap_or(coin_id);
-    // the pool names on the site differ from a few of the miner's coin ids
-    let c = match c { "prl" => "pearl", "erg" => "ergo", "north" => "truenorth", other => other };
-    format!("{c}-{}", if solo { "solo" } else { "pplns" })
-}
-
-#[cfg(test)]
-mod pool_id_tests {
-    #[test]
-    fn site_pool_names() {
-        assert_eq!(super::pool_id("erg", true), "ergo-solo");
-        assert_eq!(super::pool_id("erg", false), "ergo-pplns");
-        assert_eq!(super::pool_id("north", true), "truenorth-solo");
-        assert_eq!(super::pool_id("prl", false), "pearl-pplns");
-        assert_eq!(super::pool_id("abrs", true), "abrs-solo");
-    }
 }
 
 pub fn default_threads() -> usize {
@@ -388,23 +355,13 @@ pub struct Engine {
 impl Engine {
     pub fn start(cfg: Config, log: Log) -> Engine {
         let stats = Arc::new(Stats::new());
-        SOLUTIONS.store(cfg.algo == Algo::Equihash1445, Ordering::Relaxed);
         let route = crate::fee::Route::new(&cfg);
         log(&crate::fee::notice(&cfg));
         let backend = match cfg.algo {
             Algo::RandomX => crate::rxminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
-            Algo::QPow => crate::qtcminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
-            Algo::KawPow | Algo::EvrProgPow | Algo::FiroPow | Algo::ProgPowZ | Algo::Etchash => crate::gpu::start(&cfg, route.clone(), stats.clone(), log.clone()),
-            Algo::Pearl => crate::pearlminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
-            Algo::Skein | Algo::Qubit => crate::dgbminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
-            Algo::Autolykos => crate::ergominer::start(&cfg, route.clone(), stats.clone(), log.clone()),
-            Algo::Blake2b => crate::blake2bminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
-            Algo::RandomNorth => crate::northminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
-            Algo::VerusHash => crate::verusminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
-            Algo::Bc3Hash => crate::bc3miner::start(&cfg, route.clone(), stats.clone(), log.clone()),
-            Algo::MercaHash => crate::mcaminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
-            Algo::Yespower => crate::yespowerminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
-            Algo::Equihash1445 => crate::exccminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::BitfucRandomX => crate::fucminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::KawPow | Algo::EmberPow | Algo::Ethash => crate::gpu::start(&cfg, route.clone(), stats.clone(), log.clone()),
+            Algo::MinotaurX | Algo::YespowerKorsh => crate::btcminer::start(&cfg, route.clone(), stats.clone(), log.clone()),
         };
         // a speed line in the log once a minute
         let report = Arc::new(AtomicBool::new(false));
@@ -466,13 +423,7 @@ impl Drop for Engine {
     }
 }
 
-/// Equihash speeds are counted in solutions, not hashes: set while an Equihash coin is running.
-pub static SOLUTIONS: AtomicBool = AtomicBool::new(false);
-
 pub fn hr(h: f64) -> String {
-    if SOLUTIONS.load(Ordering::Relaxed) {
-        return if h >= 1000.0 { format!("{:.2} kSol/s", h / 1000.0) } else { format!("{h:.1} Sol/s") };
-    }
     if h >= 1e15 {
         format!("{:.2} PH/s", h / 1e15)
     } else if h >= 1e12 {
@@ -496,22 +447,30 @@ pub fn timestamp() -> String {
 mod port_tests {
     use super::*;
 
-    /// The ports the Miners Haven servers listen on (PPLNS; SOLO is +10, high difficulty +1).
+    /// The ports the MiningCrypto Online servers listen on (PPLNS, SOLO, high difficulty +1 on Blinkhash).
     #[test]
     fn ports_match_the_pools() {
-        let want = [("qrl", 3181), ("qtc", 3101), ("abrs", 3161), ("fpow", 3361), ("vrsc", 3531), ("firo", 3121), ("zano", 3061), ("prl", 3001),
-            ("erg", 3141), ("xbtc", 3441), ("north", 3321), ("bc3", 3611), ("excc", 3631), ("etc", 3691), ("mca", 3711),
-            ("havn", 3731), ("havn-yespower", 3751), ("slnt", 3771)];
-        for (id, port) in want {
-            assert_eq!(coin(id).unwrap().port, port, "{id}");
+        let want = [("abrs", 17371, 17381), ("fpow", 7771, 7773), ("slnt", 18601, 18611), ("btq", 17501, 17511),
+            ("fren", 4501, 4601), ("gael", 13637, 13651), ("nemb", 17520, 17525), ("obd", 8881, 8883),
+            ("ksh", 9781, 9791), ("nxc", 3075, 3076), ("qwc", 3078, 0), ("lkct", 3093, 3094),
+            ("fuc", 3073, 3077), ("kpow", 3091, 0)];
+        for (id, port, solo) in want {
+            let c = coin(id).unwrap();
+            assert_eq!((c.port, c.solo_port), (port, solo), "{id}");
         }
     }
 
     #[test]
     fn no_two_pools_share_a_port() {
         let mut seen = std::collections::HashMap::new();
-        for c in COINS.iter().filter(|c| c.mh) {
-            for p in [c.port, c.port + 1, c.port + 10, c.port + 11] {
+        for c in COINS.iter() {
+            let mut ports = vec![c.port];
+            if c.solo_port != 0 { ports.push(c.solo_port); }
+            if c.net == PoolNet::Blinkhash {
+                ports.push(c.port + 1);
+                if c.solo_port != 0 { ports.push(c.solo_port + 1); }
+            }
+            for p in ports {
                 if let Some(other) = seen.insert(p, c.id) {
                     panic!("port {p} used by both {other} and {}", c.id);
                 }

@@ -1,20 +1,12 @@
-//! GPU backend for the DAG coins: the ProgPoW family (KawPoW for NEOX and ABRS, FiroPoW for FIRO,
-//! ProgPowZ for ZANO) and Etchash (ETC), which reads the same DAG.
-//! Every GPU result is re-checked on the CPU before it is sent, so a bad overclock can't send
-//! invalid shares.
+//! GPU backend for the DAG coins: KawPoW (ABRS, FPOW, SLNT, BTQ, FREN, GAEL), EmberPow (NEMB)
+//! and Ethash (KPOW). Every GPU result is re-checked on the CPU before it is sent, so a bad
+//! overclock can't send invalid shares.
 
-pub mod bc3_cl;
-pub mod bc3_tables;
-pub mod blake2b_cl;
 pub mod cl;
-pub mod dgb_cl;
-pub mod ergo_cl;
-pub mod etchash;
+pub mod ethash;
 pub mod kernel;
-pub mod mca_cl;
 pub mod pool;
 pub mod progpow;
-pub mod qpow_cl;
 pub mod sensors;
 
 use crate::engine::{hr, spawn_meter, Algo, Backend, Config, Log, Stats};
@@ -31,10 +23,8 @@ pub use cl::list_gpus;
 
 pub fn variant(algo: Algo) -> Variant {
     match algo {
-        Algo::FiroPow => progpow::FIROPOW,
-        Algo::EvrProgPow => progpow::EVRPROGPOW,
-        Algo::ProgPowZ => progpow::PROGPOWZ,
-        Algo::Etchash => progpow::ETCHASH,
+        Algo::EmberPow => progpow::EMBERPOW,
+        Algo::Ethash => progpow::ETHASH,
         _ => progpow::KAWPOW,
     }
 }
@@ -61,16 +51,16 @@ impl Shared {
         *g = None; // free the old one first
         let t0 = Instant::now();
         log(&format!("preparing epoch {epoch} (light cache)..."));
-        let l = Arc::new(if is_etc(&self.variant) { etchash::light(epoch) } else { Light::new(self.variant, epoch) });
+        let l = Arc::new(if is_plain(&self.variant) { ethash::light(epoch) } else { Light::new(self.variant, epoch) });
         log(&format!("light cache ready in {:.1}s - DAG will be {:.2} GB", t0.elapsed().as_secs_f64(), l.full_items as f64 * 128.0 / 1e9));
         *g = Some(l.clone());
         l
     }
 }
 
-/// Etchash shares the DAG code with ProgPoW; its variant is the only one with 60000-block epochs.
-fn is_etc(v: &Variant) -> bool {
-    v.epoch_length == progpow::ETCHASH.epoch_length && v.parents == progpow::ETCHASH.parents
+/// Ethash shares the DAG code with ProgPoW but uses the plain hashimoto hash.
+fn is_plain(v: &Variant) -> bool {
+    v.kind == progpow::Kind::Plain
 }
 
 struct Nothing;
@@ -121,8 +111,7 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
         infos: gpus.clone(),
     });
     let proto = match cfg.algo {
-        Algo::ProgPowZ => Proto::EthProxy,
-        Algo::Etchash => Proto::EthStratum,
+        Algo::Ethash => Proto::EthStratum,
         _ => Proto::Stratum,
     };
     let client = PoolClient::new(proto);
@@ -168,7 +157,7 @@ pub fn start(cfg: &Config, route: Arc<crate::fee::Route>, stats: Arc<Stats>, log
                         if same {
                             continue;
                         }
-                        let d = job.difficulty(sh.variant.kind == progpow::Kind::Z);
+                        let d = job.difficulty(false);
                         let dt = if d >= 1000.0 { format!("{}", d.round() as u64) } else { format!("{d:.3}") };
                         st.height.store(job.height, Ordering::Relaxed);
                         st.difficulty.store(d.round() as u64, Ordering::Relaxed);
@@ -218,7 +207,7 @@ fn job_epoch(v: &Variant, job: &GpuJob) -> u64 {
     if let Some(e) = LAST.with(|l| l.borrow().filter(|(s, _)| *s == job.seed).map(|(_, e)| e)) {
         return e;
     }
-    let e = if is_etc(v) { etchash::epoch_of_etc_seed(&job.seed) } else { progpow::epoch_of_seed(&job.seed) }
+    let e = if is_plain(v) { ethash::epoch_of_seed(&job.seed) } else { progpow::epoch_of_seed(v, &job.seed) }
         .unwrap_or(job.height / v.epoch_length);
     LAST.with(|l| *l.borrow_mut() = Some((job.seed, e)));
     e
@@ -268,7 +257,7 @@ fn gpu_worker(i: usize, info: GpuInfo, sh: Arc<Shared>, st: Arc<Stats>, log: Log
             }
             log(&format!("{name}: DAG ready in {:.1}s", t0.elapsed().as_secs_f64()));
         }
-        let etc = is_etc(&v);
+        let etc = is_plain(&v);
         let prog_seed = job.height / v.period;
         let ready = if etc { gpu.set_ethash() } else { gpu.set_period(&v, prog_seed) };
         if let Err(e) = ready {
@@ -313,7 +302,7 @@ fn gpu_worker(i: usize, info: GpuInfo, sh: Arc<Shared>, st: Arc<Stats>, log: Log
                 batch /= 2;
             }
             for n in found {
-                let (fin, mix) = if etc { etchash::hash(&light, &job.header, n) } else { progpow::hash(&light, job.height, &job.header, n) };
+                let (fin, mix) = if etc { ethash::hash(&light, &job.header, n) } else { progpow::hash(&light, job.height, &job.header, n) };
                 if fin <= job.target {
                     let _ = shares.send((job.clone(), n, mix));
                 } else if u64::from_be_bytes(fin[..8].try_into().unwrap()) > target {
@@ -329,10 +318,7 @@ fn gpu_worker(i: usize, info: GpuInfo, sh: Arc<Shared>, st: Arc<Stats>, log: Log
 pub fn bench(algo: Algo, gpus: &[usize], secs: u64, log: Log) -> f64 {
     let v = variant(algo);
     let epoch = match algo {
-        Algo::Etchash => 432,
-        Algo::FiroPow => 850,
-        Algo::EvrProgPow => 178,
-        Algo::ProgPowZ => 100,
+        Algo::Ethash => 0,
         _ => 180,
     };
     let infos: Vec<GpuInfo> = list_gpus().into_iter().filter(|g| gpus.is_empty() || gpus.contains(&g.index)).collect();
@@ -341,8 +327,8 @@ pub fn bench(algo: Algo, gpus: &[usize], secs: u64, log: Log) -> f64 {
         return 0.0;
     }
     let t0 = Instant::now();
-    let etc = is_etc(&v);
-    let light = Arc::new(if etc { etchash::light(epoch) } else { Light::new(v, epoch) });
+    let etc = is_plain(&v);
+    let light = Arc::new(if etc { ethash::light(epoch) } else { Light::new(v, epoch) });
     log(&format!("light cache for epoch {epoch} in {:.1}s", t0.elapsed().as_secs_f64()));
     let total = Arc::new(Mutex::new(0.0f64));
     let hs: Vec<_> = infos.into_iter().map(|info| {
@@ -366,7 +352,7 @@ pub fn bench(algo: Algo, gpus: &[usize], secs: u64, log: Log) -> f64 {
                 for round in 0..4u64 {
                     match gpu.search(&header, round << 32, easy, 1 << 20) {
                         Ok(found) => for n in found {
-                            let (fin, _) = etchash::hash(&light, &hb, n);
+                            let (fin, _) = ethash::hash(&light, &hb, n);
                             if u64::from_be_bytes(fin[..8].try_into().unwrap()) <= easy { ok += 1 } else { bad += 1 }
                         },
                         Err(e) => { log(&format!("{name}: {e}")); return; }
@@ -403,7 +389,3 @@ pub fn bench(algo: Algo, gpus: &[usize], secs: u64, log: Log) -> f64 {
     r
 }
 
-/// QPoW (Quantus) GPU benchmark.
-pub fn bench_qpow(gpus: &[usize], secs: u64, log: Log) -> f64 {
-    crate::qtcminer::bench_gpu(gpus, secs, log)
-}

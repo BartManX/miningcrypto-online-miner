@@ -188,12 +188,12 @@ impl Gpu {
         Ok(())
     }
 
-    /// Compile (once) the Etchash search kernel; `search` then hashes Etchash.
+    /// Compile (once) the Ethash search kernel; `search` then hashes Ethash.
     pub fn set_ethash(&mut self) -> Result<(), String> {
         if self.ethash && self.search.is_some() {
             return Ok(());
         }
-        let program = Program::create_and_build_from_source(&self.context, &ethash_source(), &self.build_options).map_err(|l| format!("Etchash kernel: {l}"))?;
+        let program = Program::create_and_build_from_source(&self.context, &ethash_source(), &self.build_options).map_err(|l| format!("Ethash kernel: {l}"))?;
         let kernel = Kernel::create(&program, "search").map_err(e)?;
         self.search = Some((u64::MAX, kernel, program));
         self.ethash = true;
@@ -247,7 +247,7 @@ impl Gpu {
 
 #[cfg(test)]
 mod tests {
-    use super::super::progpow::{self, Light, FIROPOW, KAWPOW, PROGPOWZ};
+    use super::super::progpow::{self, Light, EMBERPOW, KAWPOW};
     use super::*;
 
     /// Runs on any OpenCL device (e.g. POCL on the CPU): a small DAG, every hash checked against the CPU.
@@ -297,8 +297,6 @@ mod tests {
     #[test]
     fn gpu_kawpow() { compare(KAWPOW, 1_300_000); }
     #[test]
-    fn gpu_firopow() { compare(FIROPOW, 1_100_000); }
-    #[test]
-    fn gpu_progpowz() { compare(PROGPOWZ, 3_000_000); }
+    fn gpu_emberpow() { compare(EMBERPOW, 1_500_000); }
 }
 

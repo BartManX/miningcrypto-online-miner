@@ -1,11 +1,10 @@
-//! Miners Haven Miner - desktop app.
+//! MiningCrypto Online Miner - desktop app.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Margin, RichText, Stroke};
 use mhminer::engine::{self, hr, Config, Engine, Log};
 use mhminer::hugepages::{self, Status};
-use mhminer::switcher::{self, Switcher};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::Ordering;
@@ -34,25 +33,14 @@ const INPUT: Color32 = Color32::from_rgb(0x05, 0x09, 0x16);
 const PLACEHOLDER: Color32 = Color32::from_rgb(0x4a, 0x58, 0x78);
 
 /// Algorithms offered for other pools: (settings id, algorithm, label)
-const ALGOS: [(&str, engine::Algo, &str); 18] = [
-    ("randomx", engine::Algo::RandomX, "RandomX  -  CPU  (Monero, QRL)"),
-    ("kawpow", engine::Algo::KawPow, "KawPoW  -  GPU  (Ravencoin, Neoxa)"),
-    ("firopow", engine::Algo::FiroPow, "FiroPoW  -  GPU  (Firo)"),
-    ("evrprogpow", engine::Algo::EvrProgPow, "EvrProgPoW  -  GPU  (Evrmore)"),
-    ("progpowz", engine::Algo::ProgPowZ, "ProgPowZ  -  GPU  (Zano)"),
-    ("qpow", engine::Algo::QPow, "QPoW  -  GPU + CPU  (Quantus)"),
-    ("pearl", engine::Algo::Pearl, "pearlhash  -  NVIDIA RTX or CPU  (Pearl)"),
-    ("skein", engine::Algo::Skein, "Skein  -  GPU  (DigiByte)"),
-    ("qubit", engine::Algo::Qubit, "Qubit  -  GPU  (DigiByte)"),
-    ("autolykos", engine::Algo::Autolykos, "Autolykos2  -  GPU  (Ergo)"),
-    ("blake2b", engine::Algo::Blake2b, "BLAKE2b  -  GPU  (Bitcoin Knots Cash)"),
-    ("randomnorth", engine::Algo::RandomNorth, "RandomNorth  -  CPU  (TrueNorth)"),
-    ("verushash", engine::Algo::VerusHash, "VerusHash  -  CPU  (Verus)"),
-    ("bc3hash", engine::Algo::Bc3Hash, "BC3Hash  -  GPU + CPU  (BitcoinIII)"),
-    ("equihash1445", engine::Algo::Equihash1445, "Equihash 144,5  -  NVIDIA GPU  (ExchangeCoin)"),
-    ("etchash", engine::Algo::Etchash, "Etchash  -  GPU  (Ethereum Classic)"),
-    ("mercahash", engine::Algo::MercaHash, "MercaHash V2  -  GPU + CPU  (Mercatura)"),
-    ("yespower", engine::Algo::Yespower, "Yespower  -  CPU  (Havenite)"),
+const ALGOS: [(&str, engine::Algo, &str); 7] = [
+    ("randomx", engine::Algo::RandomX, "RandomX  -  CPU  (NXC, QWC, LKCT)"),
+    ("bitfucrandomx", engine::Algo::BitfucRandomX, "BitfucRandomX  -  CPU  (FUC)"),
+    ("kawpow", engine::Algo::KawPow, "KawPoW  -  GPU  (ABRS, FPOW, SLNT, BTQ, FREN, GAEL)"),
+    ("emberpow", engine::Algo::EmberPow, "EmberPow  -  GPU  (NEMB)"),
+    ("ethash", engine::Algo::Ethash, "Ethash  -  GPU  (KPOW)"),
+    ("minotaurx", engine::Algo::MinotaurX, "MinotaurX  -  CPU  (OBD)"),
+    ("yespowerkorsh", engine::Algo::YespowerKorsh, "Yespower Korsh  -  CPU  (KSH)"),
 ];
 
 /// Outfit Medium: labels, buttons, emphasis.
@@ -65,7 +53,7 @@ fn disp(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("disp".into()))
 }
 
-const SITE: &str = "https://theminershaven.org";
+const SITE: &str = "https://miningcrypto.online";
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
@@ -82,7 +70,7 @@ struct Settings {
     light: bool,
     custom_pool: String,
     start_on_open: bool,
-    /// "mh" = Miners Haven pools, "other" = any other RandomX pool
+    /// "mh" = MiningCrypto Online pools, "other" = any other pool
     pool_mode: String,
     other_pool: String,
     other_user: String,
@@ -93,18 +81,12 @@ struct Settings {
     region: String,
     /// algorithm id (see ALGOS) used with "Other pool"
     other_algo: String,
-    /// profit switching between the Miners Haven coins instead of one coin
-    switch: bool,
-    /// "devices" (processor and each card pick their own coin) or "rig" (one coin for the whole computer)
-    switch_mode: String,
-    /// exchange account "ticker:address" for coins without an address (pools that pay exchange accounts)
-    exchange: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            coin: "qrl".into(),
+            coin: "abrs".into(),
             solo: false,
             wallet_qrl: String::new(),
             wallet_xmr: String::new(),
@@ -122,9 +104,6 @@ impl Default for Settings {
             gpus: Vec::new(),
             region: "auto".into(),
             other_algo: String::new(),
-            switch: false,
-            switch_mode: "devices".into(),
-            exchange: String::new(),
         }
     }
 }
@@ -156,8 +135,8 @@ impl Settings {
                 s.wallets.entry(id.into()).or_insert(w);
             }
         }
-        if !engine::coin(&s.coin).map(|c| c.mh).unwrap_or(false) {
-            s.coin = "qrl".into();
+        if engine::coin(&s.coin).is_none() {
+            s.coin = "abrs".into();
         }
         if s.pool_mode != "other" {
             s.pool_mode = "mh".into();
@@ -175,9 +154,6 @@ impl Settings {
     fn other(&self) -> bool {
         self.pool_mode == "other"
     }
-    fn switching(&self) -> bool {
-        !self.other() && self.switch
-    }
     fn save(&self) {
         let p = settings_path();
         if let Some(d) = p.parent() {
@@ -193,13 +169,10 @@ impl Settings {
     fn wallet_mut(&mut self) -> &mut String {
         self.wallets.entry(self.coin.clone()).or_default()
     }
-    fn pool_id(&self) -> String {
-        engine::pool_id(&self.coin, self.solo)
-    }
     fn coin(&self) -> &'static engine::Coin {
         engine::coin(&self.coin).unwrap_or(&engine::COINS[0])
     }
-    /// The algorithm to mine: the coin's on Miners Haven, the chosen one on other pools.
+    /// The algorithm to mine: the coin's on MiningCrypto Online, the chosen one on other pools.
     fn algo(&self) -> engine::Algo {
         if self.other() {
             ALGOS.iter().find(|a| a.0 == self.other_algo).map(|a| a.1).unwrap_or(engine::Algo::RandomX)
@@ -212,20 +185,15 @@ impl Settings {
 struct App {
     s: Settings,
     engine: Option<Engine>,
-    switcher: Option<Switcher>,
-    /// last profit.json, for notes in the payout address list
-    profit: Arc<Mutex<Option<std::collections::HashMap<String, switcher::Profit>>>>,
     logs: Arc<Mutex<VecDeque<String>>>,
     hp: Status,
     cores: usize,
     gpus: Vec<mhminer::gpu::cl::GpuInfo>,
-    /// numbers of the listed cards that can mine Pearl (NVIDIA RTX 30 series and newer)
-    pearl_cards: Vec<usize>,
     /// last ping results: (coin id, EU ms, US ms)
     pings: Arc<Mutex<Option<(String, Option<u32>, Option<u32>)>>>,
     ping_coin: String,
     error: Option<String>,
-    /// the Miners Haven logo and the coin icons from theminershaven.org
+    /// the logo and the coin icons
     logo: egui::TextureHandle,
     icons: std::collections::HashMap<&'static str, egui::TextureHandle>,
 }
@@ -261,13 +229,10 @@ impl App {
         let mut app = App {
             s: Settings::load(),
             engine: None,
-            switcher: None,
-            profit: Arc::new(Mutex::new(None)),
             logs,
             hp,
             cores: num_cpus::get(),
             gpus: mhminer::gpu::list_gpus(),
-            pearl_cards: mhminer::pearlminer::cards().into_iter().filter_map(|(_, g)| g.map(|g| g.index)).collect(),
             pings: Arc::new(Mutex::new(None)),
             ping_coin: String::new(),
             error: None,
@@ -275,21 +240,13 @@ impl App {
             icons,
         };
         app.s.threads = app.s.threads.clamp(1, app.cores);
-        app.log(&format!("Miners Haven Miner {} ready - {} CPU threads", env!("CARGO_PKG_VERSION"), app.cores));
+        app.log(&format!("MiningCrypto Online Miner {} ready - {} CPU threads", env!("CARGO_PKG_VERSION"), app.cores));
         app.log(hp.describe());
         for g in &app.gpus {
             app.log(&format!("GPU{}  {}  ({:.1} GB)", g.index, g.name, g.memory as f64 / 1073741824.0));
         }
         if app.gpus.is_empty() {
             app.log("no OpenCL graphics card found (GPU coins need an NVIDIA or AMD driver)");
-        }
-        {
-            let p = app.profit.clone();
-            std::thread::spawn(move || {
-                if let Ok(v) = switcher::fetch_profit() {
-                    *p.lock().unwrap() = Some(v);
-                }
-            });
         }
         let autostart = std::env::args().any(|a| a == "--autostart");
         if autostart || app.s.start_on_open {
@@ -315,10 +272,6 @@ impl App {
 
     fn start(&mut self) {
         self.error = None;
-        if self.s.switching() {
-            self.start_switching();
-            return;
-        }
         let algo = self.s.algo();
         let name = if self.s.other() { algo.name().to_string() } else { self.s.coin().symbol.to_string() };
         let (pools, login, pass): (Vec<String>, String, String) = if self.s.other() {
@@ -344,10 +297,6 @@ impl App {
                 self.error = Some(format!("Enter your {name} wallet address first."));
                 return;
             }
-            if let Some(w) = wallet_warning(&self.s.coin, &wallet) {
-                self.error = Some(w);
-                return;
-            }
             let worker = self.s.worker.trim().replace(['.', ' '], "-");
             let login = if worker.is_empty() { wallet } else { format!("{wallet}.{worker}") };
             let pings = self.pings.lock().unwrap().clone().filter(|p| p.0 == self.s.coin).map(|p| (p.1, p.2));
@@ -365,10 +314,6 @@ impl App {
             return;
         }
         let gpu_capable = algo.gpu_capable() && !self.gpus.is_empty();
-        if matches!(algo, engine::Algo::QPow | engine::Algo::Bc3Hash | engine::Algo::MercaHash) && (none_ticked || !gpu_capable) && self.s.threads == 0 {
-            self.error = Some("Pick at least one CPU thread or a graphics card.".into());
-            return;
-        }
         let gpus: Vec<usize> = if none_ticked { vec![usize::MAX] } else { self.s.gpus.clone() };
         let cfg = Config { algo, pools: pools.clone(), login, pass, threads: self.s.threads, light: self.s.light, gpus };
         self.s.save();
@@ -379,74 +324,16 @@ impl App {
         self.engine = Some(Engine::start(cfg, self.logger()));
     }
 
-    fn start_switching(&mut self) {
-        let wallets: BTreeMap<String, String> = self.s.wallets.iter()
-            .filter(|(id, w)| !w.trim().is_empty() && engine::coin(id).map(|c| c.mh).unwrap_or(false))
-            .map(|(id, w)| (id.clone(), w.trim().to_string())).collect();
-        for (id, w) in &wallets {
-            if let Some(e) = wallet_warning(id, w) {
-                self.error = Some(e);
-                return;
-            }
-        }
-        let exchange = Some(self.s.exchange.trim().to_lowercase()).filter(|e| !e.is_empty());
-        if let Some(e) = &exchange {
-            let ok = e.split_once(':').map(|(t, a)| t.len() >= 2 && t.chars().all(|c| c.is_ascii_alphanumeric()) && a.len() >= 20).unwrap_or(false);
-            if !ok {
-                self.error = Some("The exchange account should look like ticker:address, e.g. btc:bc1q...".into());
-                return;
-            }
-        }
-        if wallets.is_empty() && exchange.is_none() {
-            self.error = Some("Enter a wallet address for at least one coin.".into());
-            return;
-        }
-        let none_ticked = self.s.gpus == vec![usize::MAX];
-        let gpus: Vec<usize> = if none_ticked { vec![usize::MAX] } else { self.s.gpus.clone() };
-        if self.s.threads == 0 && (none_ticked || self.gpus.is_empty()) {
-            self.error = Some("Pick at least one CPU thread or a graphics card.".into());
-            return;
-        }
-        let mode = switcher::Mode::parse(&self.s.switch_mode);
-        let cfg = switcher::SwitchConfig {
-            mode, wallets, exchange, worker: self.s.worker.clone(), solo: self.s.solo, large: self.s.large,
-            region: engine::Region::parse(&self.s.region), threads: self.s.threads, light: self.s.light, gpus,
-        };
-        self.s.save();
-        self.log(&format!("starting profit switching ({})", if mode == switcher::Mode::Rig { "whole rig" } else { "each device on its own" }));
-        self.switcher = Some(Switcher::start(cfg, self.logger()));
-    }
-
     fn stop(&mut self) {
         if let Some(mut e) = self.engine.take() {
             self.log("stopping...");
             e.stop();
             self.log("stopped");
         }
-        if let Some(mut sw) = self.switcher.take() {
-            self.log("stopping...");
-            sw.stop();
-            self.log("stopped");
-        }
     }
 
     fn running(&self) -> bool {
-        self.engine.is_some() || self.switcher.is_some()
-    }
-}
-
-fn wallet_warning(coin: &str, w: &str) -> Option<String> {
-    match coin {
-        "qrl" if !w.starts_with('Q') => Some("That doesn't look like a QRL address (they start with Q).".into()),
-        "havn" | "havn-yespower" if !w.starts_with('H') => Some("That doesn't look like a Havenite address (they start with H).".into()),
-        "slnt" if !(w.len() == 34 && w.starts_with('S')) => Some("That doesn't look like a SealNet address (they start with S).".into()),
-        "mca" if !w.starts_with("mca1") => Some("That doesn't look like a Mercatura address (they start with mca1).".into()),
-        "north" if !w.starts_with("north1") => Some("That doesn't look like a TrueNorth address (they start with north1).".into()),
-        "bc3" if !(w.starts_with("bc1") || w.starts_with('1') || w.starts_with('3')) => Some("That doesn't look like a BitcoinIII address (they start with bc1, 1 or 3, like Bitcoin). Use an address from a BitcoinIII wallet, never an exchange's Bitcoin address.".into()),
-        "excc" if !w.starts_with("22") => Some("That doesn't look like an ExchangeCoin address (they start with 22).".into()),
-        "vrsc" if !w.starts_with('R') => Some("That doesn't look like a Verus address (they start with R).".into()),
-        "erg" if !w.starts_with('9') || w.len() != 51 => Some("That doesn't look like an Ergo address (51 characters, starting with 9).".into()),
-        _ => None,
+        self.engine.is_some()
     }
 }
 
@@ -674,9 +561,6 @@ fn beam(t: f32) -> Color32 {
     Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }
 
-fn usd(v: f64) -> String {
-    if v <= 0.0 { "-".into() } else if v >= 1.0 { format!("${v:.2}") } else if v >= 0.01 { format!("${v:.3}") } else if v >= 0.0001 { format!("${v:.4}") } else { "<$0.0001".into() }
-}
 
 fn uptime(d: Duration) -> String {
     let s = d.as_secs();
@@ -707,17 +591,12 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.add(egui::Image::new((self.logo.id(), egui::vec2(30.0, 30.0))));
-                    ui.label(RichText::new("MINERS HAVEN").font(disp(19.0)).color(TEXT).extra_letter_spacing(1.9));
-                    ui.label(RichText::new("Miner").font(sb(16.0)).color(ACCENT));
+                    ui.label(RichText::new("MININGCRYPTO").font(disp(19.0)).color(TEXT).extra_letter_spacing(1.9));
+                    ui.label(RichText::new("Online Miner").font(sb(16.0)).color(ACCENT));
                     ui.add_space(2.0);
                     ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).size(12.0).color(MUTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (txt, col) = match &self.engine {
-                            None if self.switcher.is_some() => {
-                                let st = self.switcher.as_ref().unwrap().status.lock().unwrap().phase.clone();
-                                let col = if st == "mining" { GREEN } else { WARN };
-                                (format!("Profit switching: {st}"), col)
-                            }
                             None => ("Stopped".to_string(), MUTED),
                             Some(e) => {
                                 let st = e.stats.status.lock().unwrap().clone();
@@ -815,10 +694,10 @@ impl eframe::App for App {
                         ui.label(RichText::new(e).color(RED));
                     }
                     let wallet = self.s.wallet().trim();
-                    if !wallet.is_empty() && !self.s.other() && !self.s.switching() {
-                        let url = format!("{SITE}/#/miner/{}/{}", self.s.pool_id(), wallet);
+                    if !wallet.is_empty() && !self.s.other() {
+                        let url = format!("{SITE}/dashboard.html?c={}&a={}", self.s.coin().symbol.to_lowercase(), wallet);
                         ui.vertical_centered(|ui| {
-                            if ui.link(RichText::new("View my stats on theminershaven.org").size(13.0).color(ACCENT)).clicked() {
+                            if ui.link(RichText::new("View my stats on miningcrypto.online").size(13.0).color(ACCENT)).clicked() {
                                 ctx.open_url(egui::OpenUrl::new_tab(url));
                             }
                         });
@@ -837,7 +716,7 @@ impl eframe::App for App {
         // ---------- dashboard ----------
         egui::CentralPanel::default()
             .frame(egui::Frame::new().inner_margin(Margin::same(20)))
-            .show(ui, |ui| if self.switcher.is_some() { self.switch_dashboard_ui(ui) } else { self.dashboard_ui(ui) });
+            .show(ui, |ui| self.dashboard_ui(ui));
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -857,32 +736,19 @@ fn capitalize(s: &str) -> String {
 impl App {
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         section(ui, "Pool");
-        segmented(ui, &mut self.s.pool_mode, &[("mh".to_string(), "Miners Haven".to_string(), true), ("other".to_string(), "Other pool".to_string(), true)], 28.0);
+        segmented(ui, &mut self.s.pool_mode, &[("mh".to_string(), "MiningCrypto Online".to_string(), true), ("other".to_string(), "Other pool".to_string(), true)], 28.0);
 
         if self.s.other() {
             self.other_pool_ui(ui);
         } else {
-            section(ui, "What to mine");
-            segmented(ui, &mut self.s.switch, &[(false, "One coin".to_string(), true), (true, "Profit switch".to_string(), true)], 28.0);
-            if self.s.switch {
-                self.switch_ui(ui);
-            } else {
-                self.our_pool_ui(ui);
-            }
-        }
-
-        if self.s.switching() {
-            self.switch_devices_ui(ui);
-            return;
+            self.our_pool_ui(ui);
         }
 
         let algo = self.s.algo();
         // the cards this algorithm can use
-        let cards: Vec<_> = self.gpus.iter().filter(|g| algo != engine::Algo::Pearl || self.pearl_cards.contains(&g.index)).cloned().collect();
+        let cards: Vec<_> = self.gpus.clone();
         let ticked = |sel: &Vec<usize>, i: usize| sel.is_empty() || (sel.contains(&i) && *sel != vec![usize::MAX]);
-        // Pearl on a card keys its work on a few processor threads of its own
-        let pearl_on_card = algo == engine::Algo::Pearl && cards.iter().any(|g| ticked(&self.s.gpus, g.index));
-        if !algo.gpu() && !pearl_on_card {
+        if !algo.gpu() {
             let min = if algo.gpu_capable() && !cards.is_empty() { 0 } else { 1 };
             self.s.threads = self.s.threads.max(min);
             section(ui, &format!("Processor threads  ({} available)", self.cores));
@@ -894,13 +760,7 @@ impl App {
         }
         if algo.gpu_capable() {
             section(ui, "Graphics cards");
-            if algo == engine::Algo::Pearl {
-                if cards.is_empty() {
-                    ui.label(RichText::new("No NVIDIA RTX card found (30 series or newer) - Pearl will run on the processor, which is slow.").color(WARN));
-                } else if pearl_on_card {
-                    hint(ui, "The card does the work; a few processor threads prepare it.");
-                }
-            } else if cards.is_empty() {
+            if cards.is_empty() {
                 ui.label(RichText::new("No OpenCL GPU found - install the latest NVIDIA or AMD driver.").color(WARN));
             }
             for g in cards.clone() {
@@ -919,7 +779,7 @@ impl App {
         ui.add_space(10.0);
         ui.checkbox(&mut self.s.start_on_open, "Start mining when the app opens");
         let large = !self.s.other();
-        let light = matches!(algo, engine::Algo::RandomX | engine::Algo::RandomNorth);
+        let light = algo == engine::Algo::RandomX;
         if large || light {
             egui::CollapsingHeader::new(RichText::new("Advanced").color(SOFT))
                 .default_open(self.s.large || self.s.light)
@@ -934,7 +794,7 @@ impl App {
         }
     }
 
-    /// Miners Haven: pick a coin and everything else is filled in.
+    /// MiningCrypto Online: pick a coin and everything else is filled in.
     fn our_pool_ui(&mut self, ui: &mut egui::Ui) {
         section(ui, "Coin");
         let cur = self.s.coin();
@@ -956,7 +816,7 @@ impl App {
                 .height(520.0)
                 .show_ui(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    for c in engine::COINS.iter().filter(|c| c.mh) {
+                    for c in engine::COINS.iter() {
                         let tag = if c.algo.gpu() { "GPU" } else if c.algo.gpu_capable() { "GPU + CPU" } else { "CPU" };
                         ui.horizontal(|ui| {
                             if let Some(t) = icon(c.id) {
@@ -978,20 +838,21 @@ impl App {
         let on = if c.algo.gpu() { "graphics card" } else if c.algo.gpu_capable() { "graphics card and processor" } else { "processor" };
         hint(ui, &format!("{}, mined on your {on}", c.algo.name()));
 
-        section(ui, "Location");
-        let pings = self.pings.lock().unwrap().clone().filter(|p| p.0 == c.id);
-        let ms = |v: Option<u32>| v.map(|x| format!("{x} ms")).unwrap_or_else(|| if pings.is_some() { "offline".into() } else { "...".into() });
-        let (pe, pu) = pings.as_ref().map(|p| (p.1, p.2)).unwrap_or((None, None));
-        if self.s.region == "us" && !c.us {
-            self.s.region = "eu".into();
-        }
-        segmented(ui, &mut self.s.region, &[
-            ("auto".to_string(), "Auto\nfastest".to_string(), true),
-            ("us".to_string(), format!("US\n{}", if c.us { ms(pu) } else { "n/a".into() }), c.us),
-            ("eu".to_string(), format!("EU\n{}", ms(pe)), true),
-        ], 38.0);
-        if !c.us {
-            hint(ui, &format!("{} runs on the EU server only.", c.symbol));
+        if c.net == engine::PoolNet::MiningCore {
+            hint(ui, &format!("{} runs on one global server (pool.miningcrypto.online).", c.symbol));
+        } else {
+            section(ui, "Location");
+            let pings = self.pings.lock().unwrap().clone().filter(|p| p.0 == c.id);
+            let ms = |v: Option<u32>| v.map(|x| format!("{x} ms")).unwrap_or_else(|| if pings.is_some() { "offline".into() } else { "...".into() });
+            let (pe, pu) = pings.as_ref().map(|p| (p.1, p.2)).unwrap_or((None, None));
+            if self.s.region == "us" && !c.us {
+                self.s.region = "eu".into();
+            }
+            segmented(ui, &mut self.s.region, &[
+                ("auto".to_string(), "Auto\nfastest".to_string(), true),
+                ("us".to_string(), format!("US\n{}", if c.us { ms(pu) } else { "n/a".into() }), c.us),
+                ("eu".to_string(), format!("EU\n{}", ms(pe)), true),
+            ], 38.0);
         }
 
         section(ui, "Payout");
@@ -1004,148 +865,6 @@ impl App {
 
         section(ui, "Worker name");
         input(ui, &mut self.s.worker, "rig1");
-    }
-
-    /// Profit switching: payout addresses for the coins to switch between, and how to split the computer.
-    fn switch_ui(&mut self, ui: &mut egui::Ui) {
-        hint(ui, "Mines whichever coin pays the most on your hardware, checking prices every 5 minutes.");
-
-        section(ui, "Switch");
-        segmented(ui, &mut self.s.switch_mode, &[
-            ("devices".to_string(), "Each device\non its own".to_string(), true),
-            ("rig".to_string(), "Whole rig\none coin".to_string(), true),
-        ], 42.0);
-        hint(ui, if self.s.switch_mode == "rig" {
-            "The whole computer mines one coin at a time."
-        } else {
-            "The processor and every graphics card pick their own best coin."
-        });
-
-        section(ui, "Payout addresses");
-        hint(ui, "Only coins with an address are mined. Leave a coin empty to skip it.");
-        let profit = self.profit.lock().unwrap().clone();
-        for c in engine::COINS.iter().filter(|c| c.mh) {
-            let tag = if c.algo.gpu() || c.algo.gpu_capable() { "GPU" } else { "CPU" };
-            let name = if c.name.eq_ignore_ascii_case(c.symbol) { String::new() } else { format!("  ·  {}", c.name) };
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{}{name}  ({tag})", c.symbol)).size(12.0).color(SOFT));
-                if let Some(why) = profit.as_ref().and_then(|p| p.get(c.id)).and_then(|p| p.excluded.clone()) {
-                    ui.label(RichText::new(format!("- {why}, skipped for now")).size(11.0).color(MUTED));
-                }
-            });
-            let w = self.s.wallets.entry(c.id.to_string()).or_default();
-            input(ui, w, "address (optional)");
-        }
-
-        section(ui, "Exchange account (optional)");
-        input(ui, &mut self.s.exchange, "btc:bc1q...");
-        hint(ui, "Paid in another coin through ChangeNOW, on the pools that support it, for coins without an address above.");
-
-        section(ui, "Location");
-        segmented(ui, &mut self.s.region, &[
-            ("auto".to_string(), "Auto".to_string(), true),
-            ("us".to_string(), "US".to_string(), true),
-            ("eu".to_string(), "EU".to_string(), true),
-        ], 30.0);
-
-        section(ui, "Payout");
-        segmented(ui, &mut self.s.solo, &[(false, "PPLNS".to_string(), true), (true, "SOLO".to_string(), true)], 30.0);
-
-        section(ui, "Worker name");
-        input(ui, &mut self.s.worker, "rig1");
-    }
-
-    /// Processor threads and cards for profit switching.
-    fn switch_devices_ui(&mut self, ui: &mut egui::Ui) {
-        section(ui, &format!("Processor threads  ({} available)", self.cores));
-        ui.spacing_mut().slider_width = ui.available_width() - 56.0;
-        ui.add(egui::Slider::new(&mut self.s.threads, 0..=self.cores));
-        hint(ui, "0 leaves the processor out.");
-        section(ui, "Graphics cards");
-        if self.gpus.is_empty() {
-            ui.label(RichText::new("No OpenCL GPU found - only processor coins will be mined.").color(WARN));
-        }
-        let ticked = |sel: &Vec<usize>, i: usize| sel.is_empty() || (sel.contains(&i) && *sel != vec![usize::MAX]);
-        for g in self.gpus.clone() {
-            let mut on = ticked(&self.s.gpus, g.index);
-            if ui.checkbox(&mut on, format!("GPU{}  {}  ({:.0} GB)", g.index, g.name, g.memory as f64 / 1073741824.0)).changed() {
-                let mut sel: Vec<usize> = if self.s.gpus.is_empty() { self.gpus.iter().map(|x| x.index).collect() } else { self.s.gpus.clone() };
-                sel.retain(|x| *x != usize::MAX);
-                if on { if !sel.contains(&g.index) { sel.push(g.index); } } else { sel.retain(|x| *x != g.index); }
-                sel.sort();
-                self.s.gpus = if sel.len() == self.gpus.len() { vec![] } else if sel.is_empty() { vec![usize::MAX] } else { sel };
-            }
-        }
-        ui.add_space(10.0);
-        ui.checkbox(&mut self.s.start_on_open, "Start mining when the app opens");
-        egui::CollapsingHeader::new(RichText::new("Advanced").color(SOFT))
-            .default_open(self.s.large || self.s.light)
-            .show(ui, |ui| {
-                ui.checkbox(&mut self.s.large, "Large rig / rental ports (higher start difficulty)");
-                ui.checkbox(&mut self.s.light, "Light mode for RandomX coins: 256 MB RAM instead of 2 GB (much slower)");
-            });
-    }
-
-    /// While profit switching: what each part of the computer mines and earns.
-    fn switch_dashboard_ui(&mut self, ui: &mut egui::Ui) {
-        let st = self.switcher.as_ref().map(|s| s.status.lock().unwrap().clone()).unwrap_or_default();
-        let total: f64 = st.slots.iter().map(|s| s.usd_day).sum();
-        let (acc, rej) = st.slots.iter().filter_map(|s| s.stats.as_ref())
-            .fold((0, 0), |a, s| (a.0 + s.accepted.load(Ordering::Relaxed), a.1 + s.rejected.load(Ordering::Relaxed)));
-        let coins: Vec<String> = st.slots.iter().filter(|s| !s.symbol.is_empty()).map(|s| s.symbol.clone()).collect();
-        let mut uniq = coins.clone();
-        uniq.dedup();
-        ui.spacing_mut().item_spacing = egui::vec2(12.0, 12.0);
-        ui.columns(4, |c| {
-            card(&mut c[0], "Earning (est.)", if total > 0.0 { format!("{} /day", usd(total)) } else { "-".into() }, ACCENT);
-            card(&mut c[1], "Accepted", acc.to_string(), GREEN);
-            card(&mut c[2], "Rejected", rej.to_string(), if rej > 0 { RED } else { TEXT });
-            card(&mut c[3], "Mining", if uniq.is_empty() { st.phase.clone() } else { uniq.join(" + ") }, TEXT);
-        });
-        glass(ui, Margin::symmetric(18, 14), true, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(RichText::new("Profit switching").font(disp(17.0)).color(TEXT));
-                if st.slots.is_empty() {
-                    ui.label(RichText::new(capitalize(&st.phase)).color(SOFT));
-                }
-                egui::Grid::new("slots").num_columns(5).spacing(egui::vec2(18.0, 6.0)).show(ui, |ui| {
-                    for h in ["Device", "Mining", "Hashrate", "Earning /day", "Next best"] {
-                        ui.label(RichText::new(h).size(11.5).color(MUTED));
-                    }
-                    ui.end_row();
-                    for s in &st.slots {
-                        let rate = s.stats.as_ref().map(|x| *x.hashrate.lock().unwrap()).unwrap_or(0.0);
-                        let next = s.table.iter().find(|x| x.0 != s.symbol).map(|x| format!("{} {}", x.0, usd(x.1))).unwrap_or_else(|| "-".into());
-                        ui.label(RichText::new(capitalize(&s.name)).font(sb(13.5)).color(TEXT));
-                        ui.label(RichText::new(if s.symbol.is_empty() { "-".to_string() } else { s.symbol.clone() }).font(disp(14.0)).color(ACCENT));
-                        ui.label(RichText::new(hr(rate)).monospace().color(SOFT));
-                        ui.label(RichText::new(usd(s.usd_day)).monospace().color(GREEN));
-                        ui.label(RichText::new(next).size(12.0).color(MUTED));
-                        ui.end_row();
-                    }
-                });
-                if let Some(t) = st.last_check {
-                    let left = switcher::CHECK_EVERY.saturating_sub(t.elapsed());
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(format!("Next price check in {}:{:02}. Switches when another coin pays 5% more and the current one has run 10 minutes.",
-                        left.as_secs() / 60, left.as_secs() % 60)).size(11.5).color(MUTED));
-                }
-            });
-        glass(ui, Margin::symmetric(18, 12), false, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.set_min_height(ui.available_height());
-                ui.label(RichText::new("Activity").font(sb(13.0)).color(SOFT));
-                egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
-                    let logs = self.logs.lock().unwrap();
-                    for l in logs.iter() {
-                        let col = if l.contains("accepted") { GREEN } else if l.contains("rejected") || l.contains("lost") || l.contains("could not") {
-                            RED
-                        } else if l.contains("switching") || l.contains("benchmark") { ACCENT } else { SOFT };
-                        ui.label(RichText::new(l).monospace().size(12.0).color(col));
-                    }
-                });
-            });
     }
 
     /// Any other pool: only what the pool asks for.
@@ -1174,7 +893,7 @@ impl App {
         input(ui, &mut self.s.other_pass, "x");
 
         ui.add_space(4.0);
-        ui.label(RichText::new(format!("Dev fee on other pools: {}% of mining time. No fee on Miners Haven.", mhminer::fee::FEE_PERCENT))
+        ui.label(RichText::new(format!("Dev fee on other pools: {}% of mining time. No fee on MiningCrypto Online.", mhminer::fee::FEE_PERCENT))
             .size(11.5).color(MUTED));
     }
 
@@ -1380,11 +1099,11 @@ fn main() -> eframe::Result {
     let icon = egui::IconData { rgba: include_bytes!("../assets/icon-64.rgba").to_vec(), width: 64, height: 64 };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Miners Haven Miner")
+            .with_title("MiningCrypto Online Miner")
             .with_inner_size([1200.0, 820.0])
             .with_min_inner_size([1000.0, 680.0])
             .with_icon(Arc::new(icon)),
         ..Default::default()
     };
-    eframe::run_native("Miners Haven Miner", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    eframe::run_native("MiningCrypto Online Miner", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }

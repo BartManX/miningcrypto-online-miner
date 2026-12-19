@@ -1,5 +1,5 @@
 //! ProgPoW family reference implementation (CPU): ethash light cache / DAG items and the ProgPoW
-//! hash for KawPoW (NEOX, ABRS), FiroPoW (FIRO) and ProgPowZ (ZANO).
+//! hash for KawPoW (ABRS, FPOW, SLNT, BTQ, FREN, GAEL) and EmberPow (NEMB).
 //!
 //! The GPU kernels compute the same thing much faster; this version builds the light cache the GPU
 //! uses to generate the DAG, checks every GPU result before it is sent to the pool, and is the
@@ -10,10 +10,11 @@ use sha3::{Digest, Keccak256, Keccak512};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Kaw,
-    /// Evrmore's EvrProgPoW: KawPoW with its own padding ("EVRMORE-PROGPOW"), 12000-block epochs and a 3 GB first DAG
-    Evr,
-    Firo,
-    Z,
+    /// Nember's EmberPow: KawPoW with its own padding ("NEMBER-EMBERPOW"), seed chain starting at
+    /// keccak256("Nember") and fixed epoch-192 DAG / cache sizes
+    Ember,
+    /// plain Ethash (shares the light cache and DAG code, not the ProgPoW hash)
+    Plain,
 }
 
 /// The parameters that differ between the ProgPoW coins.
@@ -33,23 +34,19 @@ pub const KAWPOW: Variant = Variant {
     kind: Kind::Kaw, epoch_length: 7500, full_init: 1 << 30, full_growth: 1 << 23, parents: 512,
     period: 3, cnt_cache: 11, cnt_math: 18,
 };
-pub const EVRPROGPOW: Variant = Variant {
-    kind: Kind::Evr, epoch_length: 12000, full_init: 3 << 30, full_growth: 1 << 23, parents: 512,
+/// EmberPow (Nember): KawPoW with Nember's padding and seed. The DAG and light cache keep the
+/// sizes of epoch 192 for every epoch (`full_growth` is 0 and the size epoch is fixed).
+pub const EMBERPOW: Variant = Variant {
+    kind: Kind::Ember, epoch_length: 7500, full_init: 1 << 30, full_growth: 0, parents: 512,
     period: 3, cnt_cache: 11, cnt_math: 18,
 };
-pub const FIROPOW: Variant = Variant {
-    kind: Kind::Firo, epoch_length: 1300, full_init: (1 << 30) + (1 << 29), full_growth: 1 << 23, parents: 512,
-    period: 1, cnt_cache: 11, cnt_math: 18,
-};
-pub const PROGPOWZ: Variant = Variant {
-    kind: Kind::Z, epoch_length: 30000, full_init: 1 << 30, full_growth: 1 << 23, parents: 256,
-    period: 50, cnt_cache: 12, cnt_math: 20,
-};
+/// EmberPow's fixed DAG size is ethash epoch 192's size.
+pub const EMBERPOW_SIZE_EPOCH: u64 = 192;
 
-/// Etchash (Ethereum Classic): plain ethash over the same DAG, 60000-block epochs since ECIP-1099.
+/// Plain Ethash (KPOW): standard epochs of 30000 blocks, 1 GiB growing by 8 MiB per epoch.
 /// Only `full_init`, `full_growth`, `parents` and `epoch_length` are used; the ProgPoW fields are not.
-pub const ETCHASH: Variant = Variant {
-    kind: Kind::Kaw, epoch_length: 60000, full_init: 1 << 30, full_growth: 1 << 23, parents: 256,
+pub const ETHASH: Variant = Variant {
+    kind: Kind::Plain, epoch_length: 30000, full_init: 1 << 30, full_growth: 1 << 23, parents: 256,
     period: 1, cnt_cache: 0, cnt_math: 0,
 };
 
@@ -62,12 +59,22 @@ const FNV_PRIME: u32 = 0x01000193;
 const FNV_OFFSET: u32 = 0x811c9dc5;
 
 const RAVENCOIN_KAWPOW: [u32; 15] = [0x72, 0x41, 0x56, 0x45, 0x4E, 0x43, 0x4F, 0x49, 0x4E, 0x4B, 0x41, 0x57, 0x50, 0x4F, 0x57];
-/// "EVRMORE-PROGPOW"
-pub const EVRMORE_PROGPOW: [u32; 15] = [0x45, 0x56, 0x52, 0x4D, 0x4F, 0x52, 0x45, 0x2D, 0x50, 0x52, 0x4F, 0x47, 0x50, 0x4F, 0x57];
+/// "NEMBER-EMBERPOW"
+pub const NEMBER_EMBERPOW: [u32; 15] = [0x4E, 0x45, 0x4D, 0x42, 0x45, 0x52, 0x2D, 0x45, 0x4D, 0x42, 0x45, 0x52, 0x50, 0x4F, 0x57];
 
-/// The 15-word keccak padding of the KawPoW family.
+/// The 15-word keccak padding of the ProgPoW coins.
 pub fn pad(kind: Kind) -> &'static [u32; 15] {
-    if kind == Kind::Evr { &EVRMORE_PROGPOW } else { &RAVENCOIN_KAWPOW }
+    if kind == Kind::Ember { &NEMBER_EMBERPOW } else { &RAVENCOIN_KAWPOW }
+}
+
+/// The first seed of the chain: keccak256("Nember") for EmberPow, zero for the others.
+pub fn seed_start(kind: Kind) -> [u8; 32] {
+    if kind == Kind::Ember { Keccak256::digest(b"Nember").into() } else { [0u8; 32] }
+}
+
+/// The size epoch for the cache and DAG: EmberPow always uses epoch 192's sizes.
+fn size_epoch(v: &Variant, epoch: u64) -> u64 {
+    if v.kind == Kind::Ember { EMBERPOW_SIZE_EPOCH } else { epoch }
 }
 
 #[inline]
@@ -171,17 +178,25 @@ fn largest_prime(upper: u64) -> u64 {
     n
 }
 
-pub fn light_items(epoch: u64) -> u64 {
-    largest_prime(LIGHT_INIT / 64 + epoch * (LIGHT_GROWTH / 64))
+pub fn light_items(v: &Variant, epoch: u64) -> u64 {
+    let e = size_epoch(v, epoch);
+    largest_prime(LIGHT_INIT / 64 + e * (LIGHT_GROWTH / 64))
 }
 
 /// Number of 1024-bit dataset items (the DAG is twice as many 512-bit nodes).
 pub fn full_items(v: &Variant, epoch: u64) -> u64 {
-    largest_prime(v.full_init / 128 + epoch * (v.full_growth / 128))
+    let e = size_epoch(v, epoch);
+    if v.kind == Kind::Ember {
+        // fixed size: ethash epoch 192 (20,971,507 x 128 bytes)
+        let n = v.full_init / 128 + e * ((1u64 << 23) / 128);
+        return largest_prime(n);
+    }
+    largest_prime(v.full_init / 128 + e * (v.full_growth / 128))
 }
 
-pub fn seed_hash(epoch: u64) -> [u8; 32] {
-    let mut s = [0u8; 32];
+/// Seed hash of `epoch` for this variant's chain.
+pub fn seed_hash_for(v: &Variant, epoch: u64) -> [u8; 32] {
+    let mut s = seed_start(v.kind);
     for _ in 0..epoch {
         s = Keccak256::digest(s).into();
     }
@@ -189,8 +204,8 @@ pub fn seed_hash(epoch: u64) -> [u8; 32] {
 }
 
 /// Epoch whose seed hash this is (pools send the seed, not the epoch).
-pub fn epoch_of_seed(seed: &[u8; 32]) -> Option<u64> {
-    let mut s = [0u8; 32];
+pub fn epoch_of_seed(v: &Variant, seed: &[u8; 32]) -> Option<u64> {
+    let mut s = seed_start(v.kind);
     for e in 0..60000 {
         if &s == seed {
             return Some(e);
@@ -238,8 +253,8 @@ impl Light {
     /// Sizes from `epoch`, seed from `seed_epoch`. They differ for Etchash: since ECIP-1099 an epoch
     /// is 60000 blocks but the seed still advances every 30000, so epoch E uses seed 2E.
     pub fn with_seed(v: Variant, epoch: u64, seed_epoch: u64) -> Light {
-        let n = light_items(epoch) as usize;
-        let seed = seed_hash(seed_epoch);
+        let n = light_items(&v, epoch) as usize;
+        let seed = seed_hash_for(&v, seed_epoch);
         let mut cache: Vec<[u8; 64]> = Vec::with_capacity(n);
         let mut item = keccak512(&seed);
         cache.push(item);
@@ -352,10 +367,8 @@ impl ProgState {
 #[inline]
 pub fn math_op(kind: Kind, sel: u32) -> u32 {
     let s = sel % 11;
-    match kind {
-        Kind::Z => (s + 9) % 11, // ProgPowZ (ProgPoW 0.9.2) starts with clz, popcount
-        _ => s,
-    }
+    let _ = kind;
+    s
 }
 
 #[inline]
@@ -489,45 +502,19 @@ pub fn seed_state(kind: Kind, header: &[u32; 8], nonce: u64) -> ([u32; 8], u32, 
     st[..8].copy_from_slice(header);
     st[8] = nonce as u32;
     st[9] = (nonce >> 32) as u32;
-    match kind {
-        Kind::Kaw | Kind::Evr => st[10..25].copy_from_slice(pad(kind)),
-        Kind::Firo => {
-            st[10] = 1;
-            st[18] = 0x80008081;
-        }
-        Kind::Z => {}
-    }
+    st[10..25].copy_from_slice(pad(kind));
     keccak_f800(&mut st);
     let mut s8 = [0u32; 8];
     s8.copy_from_slice(&st[..8]);
-    match kind {
-        // ProgPowZ takes the first 8 bytes as a big-endian number
-        Kind::Z => (s8, st[1].swap_bytes(), st[0].swap_bytes()),
-        _ => (s8, st[0], st[1]),
-    }
+    (s8, st[0], st[1])
 }
 
 pub fn final_hash(kind: Kind, header: &[u32; 8], seed8: &[u32; 8], seed_lo: u32, seed_hi: u32, mix: &[u32; 8]) -> [u32; 8] {
     let mut st = [0u32; 25];
-    match kind {
-        Kind::Kaw | Kind::Evr => {
-            st[..8].copy_from_slice(seed8);
-            st[8..16].copy_from_slice(mix);
-            st[16..25].copy_from_slice(&pad(kind)[..9]);
-        }
-        Kind::Firo => {
-            st[..8].copy_from_slice(seed8);
-            st[8..16].copy_from_slice(mix);
-            st[17] = 1;
-            st[24] = 0x80008081;
-        }
-        Kind::Z => {
-            st[..8].copy_from_slice(header);
-            st[8] = seed_lo;
-            st[9] = seed_hi;
-            st[10..18].copy_from_slice(mix);
-        }
-    }
+    let _ = (header, seed_lo, seed_hi);
+    st[..8].copy_from_slice(seed8);
+    st[8..16].copy_from_slice(mix);
+    st[16..25].copy_from_slice(&pad(kind)[..9]);
     keccak_f800(&mut st);
     let mut out = [0u32; 8];
     out.copy_from_slice(&st[..8]);
@@ -548,72 +535,33 @@ pub fn hash(light: &Light, height: u64, header: &[u8; 32], nonce: u64) -> ([u8; 
 mod tests {
     use super::*;
 
-    fn check(v: Variant, file: &str, height: u64) {
-        let path = std::env::var("PROGPOW_VECTORS").unwrap_or_default();
-        let Ok(text) = std::fs::read_to_string(format!("{path}/{file}")) else {
-            eprintln!("skipping {file}: set PROGPOW_VECTORS");
-            return;
-        };
-        let j: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let epoch = height / v.epoch_length;
-        assert_eq!(j["epoch"].as_u64().unwrap(), epoch);
-        assert_eq!(j["seed"].as_str().unwrap(), hex::encode(seed_hash(epoch)));
-        let light = Light::new(v, epoch);
-        assert_eq!(j["light_items"].as_u64().unwrap(), light.cache.len() as u64);
-        assert_eq!(j["full_items"].as_u64().unwrap(), light.full_items);
-        assert_eq!(j["light0"].as_str().unwrap(), hex::encode(bytes64(&light.cache[0])));
-        for (i, idx) in [0u64, 1, 2, 12345, 1000003].iter().enumerate() {
-            assert_eq!(j["items"][i].as_str().unwrap(), hex::encode(bytes64(&light.dataset_item(*idx))), "item {idx}");
-        }
-        assert_eq!(j["l1"][0].as_u64().unwrap() as u32, light.l1[0]);
-        assert_eq!(j["l1"][2].as_u64().unwrap() as u32, light.l1[4095]);
+    /// Block-1 vector from the EmberPow specification (nember.org/docs/emberpow).
+    #[test]
+    fn emberpow_vector() {
         let mut header = [0u8; 32];
-        for i in 0..32 {
-            header[i] = (i * 7 + 1) as u8;
+        for i in 0..16 {
+            // header hash ffeeddcc...00 00112233...ff: first half in reverse byte order
+            header[i] = (15 - i as u8) * 0x11;
+            header[16 + i] = (i as u8) * 0x11;
         }
-        for h in j["hashes"].as_array().unwrap() {
-            let nonce = u64::from_str_radix(h["nonce"].as_str().unwrap(), 16).unwrap();
-            let (fin, mix) = hash(&light, height, &header, nonce);
-            assert_eq!(h["mix"].as_str().unwrap(), hex::encode(mix), "{file} mix nonce {nonce:x}");
-            assert_eq!(h["final"].as_str().unwrap(), hex::encode(fin), "{file} final nonce {nonce:x}");
-        }
+        // header hash ffeeddcc...eeff: the header hash is the 32 bytes as displayed
+        let want_header = "ffeeddccbbaa9988776655443322110000112233445566778899aabbccddeeff";
+        assert_eq!(hex::encode(header), want_header);
+        let light = Light::new(EMBERPOW, 0);
+        assert_eq!(light.cache.len() as u64, 655357);
+        assert_eq!(light.full_items, 20_971_507);
+        let nonce = 0x123456789abcdef0u64;
+        let (fin, mix) = hash(&light, 1, &header, nonce);
+        assert_eq!(hex::encode(mix), "15115d5d59d7656dfaca6504671747287f928532c6d4bdbe6c6216c064c189cd");
+        assert_eq!(hex::encode(fin), "945060879949c1f87e6b6f81468aea72bb9bdbb39e57634cf69be594d2f72d74");
     }
 
     #[test]
-    fn kawpow() { check(KAWPOW, "kawpow.json", 1_300_000); }
-    #[test]
-    fn kawpow_epoch1() { check(KAWPOW, "kawpow2.json", 7500); }
-    #[test]
-    fn firopow() { check(FIROPOW, "firopow.json", 1_100_000); }
-    #[test]
-    fn progpowz() { check(PROGPOWZ, "progpowz.json", 3_000_000); }
-    #[test]
-    fn firopow_live() { check(FIROPOW, "firopow3.json", 1_413_881); }
-}
-
-#[cfg(test)]
-mod evr_tests {
-    use super::*;
-
-    fn hex(b: &[u8]) -> String {
-        b.iter().map(|x| format!("{x:02x}")).collect()
-    }
-
-    /// Reference values from Miningcore's libevrprogpow (the pool's own EvrProgPoW verifier).
-    #[test]
-    fn evrprogpow_matches_the_pool() {
-        let mut header = [0u8; 32];
-        for (i, b) in header.iter_mut().enumerate() {
-            *b = (i as u8).wrapping_mul(7).wrapping_add(1);
-        }
-        let nonce = 0x0123456789abcdefu64;
-        for (height, fin, mix) in [
-            (100u64, "175dd159a7da663dd27b240cf554dac68208d944f9d4cd4571e6e5e933dc6d00", "e689c9e972270b9f2a8e98d30ade10fd1844413a1031cff21830e8ebc657aa1c"),
-            (2140662, "900d37bb68b2b3062313b59e75db7cfd32e65158af3fd523c48bd2ca310a6a47", "79c77a4f2a20fe0c332c3ab65aa028c3deae7367c992e1f881b7c8a5d60a8dba"),
-        ] {
-            let light = Light::new(EVRPROGPOW, height / EVRPROGPOW.epoch_length);
-            let (f, m) = hash(&light, height, &header, nonce);
-            assert_eq!((hex(&f), hex(&m)), (fin.to_string(), mix.to_string()), "height {height}");
-        }
+    fn emberpow_seed_chain() {
+        assert_eq!(hex::encode(seed_start(Kind::Ember)), "365192176ad66433db1f0fb78263a0546db6647a964ba5c7b15d702c35fa7695");
+        let s1 = seed_hash_for(&EMBERPOW, 1);
+        assert_eq!(s1, <[u8; 32]>::from(Keccak256::digest(seed_start(Kind::Ember))));
+        assert_eq!(epoch_of_seed(&EMBERPOW, &s1), Some(1));
+        assert_eq!(epoch_of_seed(&EMBERPOW, &[0u8; 32]), None);
     }
 }

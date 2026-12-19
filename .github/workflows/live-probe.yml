@@ -1,0 +1,27 @@
+name: live-probe
+
+on:
+  push:
+    branches: [ "freebuff/36575d5156bff0bfa0872f4f" ]
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: cargo --version && cmake --version
+      - name: Build
+        run: cargo build --release --bin mhminer --example live_probe
+      - name: Raw handshake probe
+        run: python3 tools/live_probe.py
+      - name: Run miner ksh
+        run: timeout 100 ./target/release/mhminer --coin ksh --wallet SecQS9bTbCTqyB6i857X77VZmJvkYmTKfo --worker live1 -t 2 2>&1 || true
+      - name: Run miner obd
+        run: timeout 100 ./target/release/mhminer --coin obd --wallet MRDZdjiiMrSTLYHaocnNoUxLakaVHm9FA6 --worker live1 -t 2 2>&1 || true
+      - name: Run miner fuc
+        run: timeout 150 ./target/release/mhminer --coin fuc --wallet fuc1qnt4kydw9hdlkpe243fxja4tuehhfvnyalxq0wc --worker live1 -t 2 2>&1 || true
+      - name: Nember and KPOW probe
+        run: timeout 180 ./target/release/examples/live_probe 2>&1 || true

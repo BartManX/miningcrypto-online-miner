@@ -1,7 +1,7 @@
 //! OpenCL source for the ProgPoW family: a DAG generator and a search kernel whose inner loop is
 //! generated from each period's random program (so the GPU runs straight-line code, no lookups).
 
-use super::progpow::{math_op, Kind, ProgState, Variant, NUM_REGS};
+use super::progpow::{math_op, ProgState, Variant, NUM_REGS};
 use std::fmt::Write;
 
 /// Hashes are computed by groups of 16 threads (lanes); a work group holds several groups.
@@ -200,24 +200,12 @@ pub fn search_source(v: &Variant, prog_seed: u64) -> String {
         let _ = writeln!(body, "        {}", merge_stmt(&format!("mix[{dst}]"), &format!("data_dag.{}", comps[i]), sel));
     }
 
-    // first and final keccak per variant
-    let (seed_fill, seed_out, final_fill) = match v.kind {
-        Kind::Kaw | Kind::Evr => (
-            "for (int i = 10; i < 25; i++) st[i] = KAWPOW_PAD[i - 10];",
-            "seed_lo = st[0]; seed_hi = st[1];",
-            "for (int i = 0; i < 8; i++) st[i] = seed8[i]; for (int i = 0; i < 8; i++) st[8 + i] = digest[i]; for (int i = 16; i < 25; i++) st[i] = KAWPOW_PAD[i - 16];",
-        ),
-        Kind::Firo => (
-            "for (int i = 10; i < 25; i++) st[i] = 0; st[10] = 1u; st[18] = 0x80008081u;",
-            "seed_lo = st[0]; seed_hi = st[1];",
-            "for (int i = 0; i < 8; i++) st[i] = seed8[i]; for (int i = 0; i < 8; i++) st[8 + i] = digest[i]; for (int i = 16; i < 25; i++) st[i] = 0; st[17] = 1u; st[24] = 0x80008081u;",
-        ),
-        Kind::Z => (
-            "for (int i = 10; i < 25; i++) st[i] = 0;",
-            "seed_lo = bswap32(st[1]); seed_hi = bswap32(st[0]);",
-            "for (int i = 0; i < 8; i++) st[i] = header[i]; st[8] = seed_lo; st[9] = seed_hi; for (int i = 0; i < 8; i++) st[10 + i] = digest[i]; for (int i = 18; i < 25; i++) st[i] = 0;",
-        ),
-    };
+    // first and final keccak: KawPoW, EmberPow and the other ProgPoW coins use the KAWPOW_PAD words
+    let (seed_fill, seed_out, final_fill) = (
+        "for (int i = 10; i < 25; i++) st[i] = KAWPOW_PAD[i - 10];",
+        "seed_lo = st[0]; seed_hi = st[1];",
+        "for (int i = 0; i < 8; i++) st[i] = seed8[i]; for (int i = 0; i < 8; i++) st[8 + i] = digest[i]; for (int i = 16; i < 25; i++) st[i] = KAWPOW_PAD[i - 16];",
+    );
     let pad = super::progpow::pad(v.kind).iter().map(|x| format!("0x{x:02X}")).collect::<Vec<_>>().join(", ");
 
     format!(
@@ -318,7 +306,7 @@ pub fn dag_source() -> String {
     COMMON.to_string()
 }
 
-/// Etchash (Ethereum Classic) search kernel. Eight threads work on each hash together: every one
+/// Ethash search kernel. Eight threads work on each hash together: every one
 /// of the 64 DAG reads is a 128-byte page, and each of the eight threads loads 16 bytes of it, so
 /// a page arrives in one coalesced memory transaction. Every thread still owns one nonce: the
 /// eight hashes of a group are processed one after the other.

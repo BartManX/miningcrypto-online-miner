@@ -1,17 +1,17 @@
-//! Miners Haven Miner (command line). The desktop app is MinersHavenMiner.exe.
+//! MiningCrypto Online Miner (command line). The desktop app is MinersHavenMiner.exe.
 
 use clap::Parser;
 use mhminer::engine::{self, hr, Config, Engine, Log};
-use mhminer::{gpu, hugepages, qtcminer, rx, rxminer};
+use mhminer::{btcminer, fucminer, gpu, hugepages, rx, rxminer};
 use std::sync::Arc;
 
 #[derive(Parser, Debug)]
-#[command(name = "mhminer", version, about = "Miners Haven Miner - RandomX CPU miner for theminershaven.org")]
+#[command(name = "mhminer", version, about = "MiningCrypto Online Miner - CPU and GPU miner for miningcrypto.online")]
 struct Args {
-    /// Coin to mine: qrl, qtc, abrs, fpow, slnt, firo, zano, prl, erg, xbtc, north, vrsc, bc3, excc, etc, mca, havn (KawPoW, graphics cards) or havn-yespower (Yespower, processor). Picks the Miners Haven pool and port for you.
-    /// With --pool, any coin of the same algorithm works (e.g. qrl for Monero, abrs for Ravencoin);
-    /// dgb-skein and dgb-qubit work with --pool only.
-    #[arg(long, default_value = "qrl")]
+    /// Coin to mine: abrs, fpow, slnt, btq, fren, gael (KawPoW), nemb (EmberPow), kpow (Ethash) on the
+    /// graphics card; obd (MinotaurX), ksh (Yespower Korsh), nxc, qwc, lkct (RandomX), fuc (BitfucRandomX)
+    /// on the processor. Picks the MiningCrypto Online pool and port for you.
+    #[arg(long, default_value = "abrs")]
     coin: String,
 
     /// Your wallet address (where the pool pays you)
@@ -34,12 +34,11 @@ struct Args {
     #[arg(long)]
     large: bool,
 
-    /// Pool to use instead of Miners Haven: host:port, or stratum+ssl://host:port for TLS. Repeat for failover.
+    /// Pool to use instead of MiningCrypto Online: host:port, or stratum+ssl://host:port for TLS. Repeat for failover.
     #[arg(long, short = 'o')]
     pool: Vec<String>,
 
-    /// Login to send instead of wallet.worker; other pools carry a 1.5% dev fee (none on Miners Haven)
-    /// (for other pools that want an account name)
+    /// Login to send instead of wallet.worker; other pools carry a 1.5% dev fee (none on MiningCrypto Online)
     #[arg(long, short = 'u')]
     user: Option<String>,
 
@@ -55,26 +54,7 @@ struct Args {
     #[arg(long = "gpu")]
     gpus: Vec<usize>,
 
-    /// Profit switching: mine whichever Miners Haven coin pays the most, from the coins you give addresses for
-    /// (--addr) or your exchange account (--exchange). --coin and --wallet are then not needed.
-    #[arg(long)]
-    switch: bool,
-
-    /// With --switch: "devices" lets the processor and each graphics card pick their own coin, "rig" mines one
-    /// coin on the whole computer
-    #[arg(long, default_value = "devices")]
-    switch_mode: String,
-
-    /// With --switch: a payout address for a coin, e.g. --addr qrl=Q0105... --addr zano=ZxD... (repeat)
-    #[arg(long = "addr")]
-    addrs: Vec<String>,
-
-    /// With --switch: exchange account "ticker:address" (e.g. btc:bc1q...), paid through ChangeNOW on the pools that
-    /// support it, for coins you gave no address for
-    #[arg(long)]
-    exchange: Option<String>,
-
-    /// Light mode: 256 MB instead of 2 GB RAM, but several times slower
+    /// Light mode: 256 MB instead of 2 GB RAM for RandomX (BitfucRandomX always runs in light mode)
     #[arg(long)]
     light: bool,
 
@@ -82,13 +62,9 @@ struct Args {
     #[arg(long)]
     bench: Option<u64>,
 
-    /// Check that this machine computes RandomX, RandomNorth, BC3Hash and Yespower hashes correctly, then exit
+    /// Check that this machine computes RandomX and MinotaurX hashes correctly, then exit
     #[arg(long)]
     selftest: bool,
-
-    /// Development check of the NVIDIA tensor-core path, then exit
-    #[arg(long, hide = true)]
-    cuda_probe: bool,
 }
 
 fn main() {
@@ -96,57 +72,27 @@ fn main() {
     banner();
     let log: Log = Arc::new(|m: &str| println!("[{}] {m}", engine::timestamp()));
 
-    if let Ok(p) = std::env::var("MH_PTX_BENCH") {
-        if let Err(e) = mhminer::cuda::ptxbench::run(&p) {
-            println!(" kernel timing failed: {e}");
-        }
-        return;
-    }
-    if args.cuda_probe && std::env::var("MH_MMA_BENCH").is_ok() {
-        match mhminer::cuda::bench::run() {
-            Ok(t) => print!("{t}"),
-            Err(e) => println!(" benchmark failed: {e}"),
-        }
-        return;
-    }
-    if args.cuda_probe {
-        match mhminer::cuda::probe::run() {
-            Ok(report) => println!("{report}"),
-            Err(e) => println!(" CUDA probe failed: {e}"),
-        }
-        return;
-    }
     if args.selftest {
         let mut res = rxminer::selftest();
-        res.extend(mhminer::northminer::selftest());
-        res.extend(mhminer::bc3::selftest());
-        res.extend(mhminer::yespowerminer::selftest());
+        res.extend(btcminer::selftest());
         for (input, pass) in &res {
             println!(" selftest {:<28} {}", format!("\"{input}\""), if *pass { "OK" } else { "FAILED" });
         }
         let ok = res.iter().all(|r| r.1);
-        println!("{}", if ok { " RandomX, RandomNorth, BC3Hash and Yespower are computing correct hashes on this machine." } else { " self-test FAILED." });
+        println!("{}", if ok { " RandomX and MinotaurX are computing correct hashes on this machine (Yespower Korsh: see cargo test)." } else { " self-test FAILED." });
         std::process::exit(if ok { 0 } else { 1 });
     }
 
     let hp = hugepages::setup();
-    if args.switch {
-        run_switch(&args, log);
-        return;
-    }
     let cpu = rx::cpu_flags();
     let cores = num_cpus::get();
-    // Quantus on a PC with a GPU: the GPU does the work unless --threads asks for CPU threads too
-    let qtc_gpu = engine::coin(&args.coin).map(|c| matches!(c.algo, engine::Algo::QPow | engine::Algo::Bc3Hash | engine::Algo::MercaHash)).unwrap_or(false) && !gpu::list_gpus().is_empty();
     let threads = match args.threads {
-        Some(t) => if qtc_gpu { t } else { t.max(1) },
-        None if qtc_gpu && args.bench.is_none() => 0,
+        Some(t) => t.max(1),
         None => engine::default_threads(),
     };
 
     let Some(coin) = engine::coin(&args.coin) else {
-        eprintln!("Unknown coin '{}'. Choose one of: {}", args.coin,
-            engine::COINS.iter().filter(|c| c.mh).map(|c| c.id).collect::<Vec<_>>().join(", "));
+        eprintln!("Unknown coin '{}'. Choose one of: {}", args.coin, engine::COINS.iter().map(|c| c.id).collect::<Vec<_>>().join(", "));
         std::process::exit(2);
     };
 
@@ -157,67 +103,14 @@ fn main() {
                 let rate = rxminer::bench(threads, args.light, secs, log);
                 println!(" benchmark RandomX: {} with {threads} threads ({} mode)", hr(rate), if args.light { "light" } else { "fast" });
             }
-            engine::Algo::Bc3Hash => {
-                let g = mhminer::bc3miner::bench_gpu(&args.gpus, secs, log.clone());
-                let rate = if args.threads == Some(0) { 0.0 } else { mhminer::bc3miner::bench(threads.max(1), secs, log) };
-                println!(" benchmark BC3Hash: CPU {} with {} threads, GPU {}", hr(rate), threads.max(1), hr(g));
-            }
-            engine::Algo::MercaHash => {
-                let g = mhminer::mcaminer::bench_gpu(&args.gpus, secs, log.clone());
-                let rate = if args.threads == Some(0) { 0.0 } else { mhminer::mcaminer::bench(threads.max(1), secs, log) };
-                println!(" benchmark MercaHash V2: CPU {} with {} threads, GPU {}", hr(rate), threads.max(1), hr(g));
-            }
-            engine::Algo::Yespower => {
-                let rate = mhminer::yespowerminer::bench(threads, secs, log);
-                println!(" benchmark Yespower (Havenite): {} with {threads} threads", hr(rate));
-            }
-            engine::Algo::Equihash1445 => {
-                engine::SOLUTIONS.store(true, std::sync::atomic::Ordering::Relaxed);
-                let rate = mhminer::exccminer::bench_gpu(&args.gpus, secs, log);
-                println!(" benchmark Equihash 144,5: {rate:.1} Sol/s");
-            }
-            engine::Algo::VerusHash => {
-                let rate = mhminer::verusminer::bench(threads, secs, log);
-                println!(" benchmark VerusHash: {} with {threads} threads (AES-NI path: {})", hr(rate), if mhminer::verus::optimized() { "yes" } else { "no" });
-            }
-            engine::Algo::RandomNorth => {
+            engine::Algo::BitfucRandomX => {
                 println!(" {}", hp.describe());
-                let rate = mhminer::northminer::bench(threads, args.light, secs, log);
-                println!(" benchmark RandomNorth: {} with {threads} threads ({} mode)", hr(rate), if args.light { "light" } else { "fast" });
+                let rate = fucminer::bench(threads, secs, log);
+                println!(" benchmark BitfucRandomX: {} with {threads} threads (light mode)", hr(rate));
             }
-            engine::Algo::QPow => {
-                let g = gpu::bench_qpow(&args.gpus, secs, log.clone());
-                let rate = if args.threads == Some(0) { 0.0 } else { qtcminer::bench(threads.max(1), secs) };
-                println!(" benchmark QPoW: CPU {} with {threads} threads, GPU {}", hr(rate), hr(g));
-            }
-            engine::Algo::Pearl => {
-                let cards = mhminer::cuda::devices();
-                for d in &cards {
-                    println!(" GPU{}  {}  {:.1} GB", d.index, d.name, d.memory as f64 / 1073741824.0);
-                    match mhminer::pearlminer::bench_gpu(d.index, secs, &log) {
-                        Ok(rate) => println!(" benchmark pearlhash: GPU{} {}", d.index, hr(rate)),
-                        Err(e) => println!(" GPU{}: {e}", d.index),
-                    }
-                }
-                if cards.is_empty() || args.threads.is_some() {
-                    let rate = mhminer::pearlminer::bench(threads.max(1), secs);
-                    println!(" benchmark pearlhash: CPU {} with {threads} threads", hr(rate));
-                }
-            }
-            engine::Algo::Autolykos => {
-                for g in gpu::list_gpus() {
-                    println!(" GPU{}  {}  {:.1} GB", g.index, g.name, g.memory as f64 / 1073741824.0);
-                }
-                let rate = mhminer::ergominer::bench(&args.gpus, secs, log);
-                println!(" benchmark Autolykos2: {}", hr(rate));
-            }
-            engine::Algo::Blake2b => {
-                let rate = mhminer::blake2bminer::bench(&args.gpus, secs, log);
-                println!(" benchmark BLAKE2b: {}", hr(rate));
-            }
-            a @ (engine::Algo::Skein | engine::Algo::Qubit) => {
-                let rate = mhminer::dgbminer::bench(a, &args.gpus, secs, log);
-                println!(" benchmark {}: {}", a.name(), hr(rate));
+            engine::Algo::MinotaurX | engine::Algo::YespowerKorsh => {
+                let rate = btcminer::bench(coin.algo, threads, secs, log);
+                println!(" benchmark {}: {} with {threads} threads", coin.algo.name(), hr(rate));
             }
             a => {
                 for g in gpu::list_gpus() {
@@ -234,15 +127,15 @@ fn main() {
         eprintln!("Please give your wallet address with --wallet <address>  (see --help)");
         std::process::exit(2);
     };
-    if args.pool.is_empty() && !coin.mh {
-        eprintln!("Miners Haven no longer runs a {} pool; use --pool to mine it on another pool.", coin.name);
-        std::process::exit(2);
-    }
     let pools = if args.pool.is_empty() {
         let region = engine::Region::parse(&args.region);
         let (pe, pu) = engine::ping_regions(coin.id);
         let ms = |p: Option<u32>| p.map(|v| format!("{v} ms")).unwrap_or_else(|| "-".into());
-        println!(" ping      EU {}   US {}", ms(pe), if coin.us { ms(pu) } else { "(not on US server)".into() });
+        if coin.net == engine::PoolNet::MiningCore {
+            println!(" ping      server {}", ms(pe));
+        } else {
+            println!(" ping      EU {}   US {}", ms(pe), if coin.us { ms(pu) } else { "(not on US server)".into() });
+        }
         engine::pool_list(coin.id, args.solo, args.large, region, Some((pe, pu)))
     } else {
         args.pool.clone()
@@ -250,9 +143,12 @@ fn main() {
 
     println!(" coin      {} - {}  ({})", coin.symbol, coin.algo.name(), if args.solo { "SOLO" } else { "PPLNS" });
     println!(" pool      {}", pools.join(", "));
-    if matches!(coin.algo, engine::Algo::RandomX | engine::Algo::RandomNorth) {
+    if matches!(coin.algo, engine::Algo::RandomX) {
         println!(" threads   {threads} of {cores} cores, {} mode", if args.light { "light (256 MB)" } else { "fast (2 GB)" });
         println!(" cpu       JIT {}  AES {}", yes(cpu & rx::FLAG_JIT != 0), yes(cpu & rx::FLAG_HARD_AES != 0));
+        println!(" memory    {}", hp.describe());
+    } else if matches!(coin.algo, engine::Algo::BitfucRandomX) {
+        println!(" threads   {threads} of {cores} cores, light mode (256 MB)");
         println!(" memory    {}", hp.describe());
     } else if !coin.algo.gpu() {
         println!(" threads   {threads} of {cores} cores");
@@ -271,42 +167,6 @@ fn main() {
     }
 }
 
-fn run_switch(args: &Args, log: Log) {
-    use mhminer::switcher::{Mode, SwitchConfig, Switcher};
-    let mut wallets = std::collections::BTreeMap::new();
-    for a in &args.addrs {
-        let Some((coin, addr)) = a.split_once('=') else {
-            eprintln!("--addr wants coin=address, e.g. --addr qrl=Q0105...  (got '{a}')");
-            std::process::exit(2);
-        };
-        let Some(c) = engine::coin(coin.trim()).filter(|c| c.mh) else {
-            eprintln!("--addr: unknown coin '{coin}'");
-            std::process::exit(2);
-        };
-        wallets.insert(c.id.to_string(), addr.trim().to_string());
-    }
-    if let (Some(w), Some(c)) = (&args.wallet, engine::coin(&args.coin)) {
-        wallets.entry(c.id.to_string()).or_insert_with(|| w.clone());
-    }
-    if wallets.is_empty() && args.exchange.is_none() {
-        eprintln!("Profit switching needs payout addresses: --addr coin=address (repeat), and/or --exchange ticker:address");
-        std::process::exit(2);
-    }
-    let threads = args.threads.unwrap_or_else(engine::default_threads);
-    let mode = Mode::parse(&args.switch_mode);
-    println!(" profit switching: {}", if mode == Mode::Rig { "one coin for the whole computer" } else { "processor and each graphics card on their own" });
-    println!(" checks prices every 5 minutes; switches when another coin pays 5% more and the current one has run 10 minutes");
-    println!();
-    let cfg = SwitchConfig {
-        mode, wallets, exchange: args.exchange.clone(), worker: args.worker.clone(), solo: args.solo, large: args.large,
-        region: engine::Region::parse(&args.region), threads, light: args.light, gpus: args.gpus.clone(),
-    };
-    let _sw = Switcher::start(cfg, log);
-    loop {
-        std::thread::sleep(std::time::Duration::from_secs(3600));
-    }
-}
-
 fn yes(b: bool) -> &'static str { if b { "yes" } else { "no" } }
 
 fn banner() {
@@ -316,6 +176,6 @@ fn banner() {
     println!(" | |\\/| | | '_ \\ / _ \\ '__/ __| |_| |/ _` \\ \\ / / _ \\ '_ \\ ");
     println!(" | |  | | | | | |  __/ |  \\__ \\  _  | (_| |\\ V /  __/ | | |");
     println!(" |_|  |_|_|_| |_|\\___|_|  |___/_| |_|\\__,_| \\_/ \\___|_| |_|");
-    println!("  Miners Haven Miner {}  -  theminershaven.org", env!("CARGO_PKG_VERSION"));
+    println!("  MiningCrypto Online Miner {}  -  miningcrypto.online", env!("CARGO_PKG_VERSION"));
     println!();
 }
